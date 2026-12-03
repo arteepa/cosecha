@@ -10,6 +10,7 @@ struct ManageView: View {
             ProjectsTab().tabItem { Text("Projects") }
             TasksTab().tabItem { Text("Tasks") }
             ClientsTab().tabItem { Text("Clients") }
+            TimerTab().tabItem { Text("Timer") }
             DataTab().tabItem { Text("Data") }
         }
         .padding()
@@ -231,6 +232,49 @@ private struct NamedRow: View {
         var updated = item
         updated.name = name
         update(updated)
+    }
+}
+
+struct TimerTab: View {
+    @Environment(Store.self) private var store
+
+    var body: some View {
+        @Bindable var store = store
+        Form {
+            Section {
+                Toggle("When the Mac goes to sleep or the lid closes", isOn: $store.autoStopSettings.onSleep)
+                Toggle("When the screen locks", isOn: $store.autoStopSettings.onScreenLock)
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle("When Cosecha quits or the Mac shuts down", isOn: $store.autoStopSettings.onQuit)
+                    Text("If Cosecha closes unexpectedly, the timer stops at the last moment it was running.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                HStack {
+                    Toggle("Every day at", isOn: $store.autoStopSettings.atTimeEnabled)
+                    DatePicker("Stop time", selection: stopTime, displayedComponents: .hourAndMinute)
+                        .labelsHidden()
+                        .disabled(!store.autoStopSettings.atTimeEnabled)
+                }
+            } header: {
+                Text("Stop the timer automatically")
+            } footer: {
+                Text("Time is cut at the moment it happens, so time asleep or locked is never counted.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var stopTime: Binding<Date> {
+        Binding {
+            let minutes = store.autoStopSettings.atMinuteOfDay
+            return Calendar.current.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: Date()) ?? Date()
+        } set: { date in
+            let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+            store.autoStopSettings.atMinuteOfDay = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+        }
     }
 }
 

@@ -54,6 +54,9 @@ final class Database {
         return sqlite3_last_insert_rowid(handle)
     }
 
+    /// Rows changed by the most recent INSERT/UPDATE/DELETE.
+    var changes: Int { Int(sqlite3_changes(handle)) }
+
     func query<T>(_ sql: String, _ params: [SQLValue] = [], _ map: (Row) -> T) throws -> [T] {
         let statement = try prepare(sql, params)
         defer { sqlite3_finalize(statement) }
@@ -146,6 +149,9 @@ enum Schema {
         CREATE INDEX time_entries_spent_date ON time_entries(spent_date);
         CREATE INDEX time_entries_running ON time_entries(timer_started_at) WHERE timer_started_at IS NOT NULL;
         """,
+        // Heartbeat of the running timer (unix time), refreshed while Cosecha runs. Lets a
+        // timer left running by a crash be stopped at the last moment it was really tracked.
+        "ALTER TABLE time_entries ADD COLUMN timer_alive_at REAL;",
     ]
 
     static func migrate(_ db: Database) throws {

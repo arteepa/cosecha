@@ -23,6 +23,13 @@ enum Snapshots {
         for (name, view) in shots {
             write(view, to: directory.appendingPathComponent("\(name).png"))
         }
+        write(AnyView(TimerTab().environment(store).padding().frame(width: 560)),
+              to: directory.appendingPathComponent("settings-timer.png"))
+        if let entry = store.entries.first(where: { !$0.isRunning }), store.autoStopNotice == nil {
+            store.autoStopNotice = AutoStopNotice(entryId: entry.id, reason: .sleep, stoppedAt: Date())
+            write(AnyView(PopoverView().environment(store)), to: directory.appendingPathComponent("popover-autostop.png"))
+            store.autoStopNotice = nil
+        }
         for (name, appearance) in [("menubar-light", NSAppearance.Name.aqua), ("menubar-dark", .darkAqua)] {
             let label = AnyView(MenuBarLabel(store: store).padding(.horizontal, 8).frame(height: 24))
             write(label, to: directory.appendingPathComponent("\(name).png"), appearance: NSAppearance(named: appearance))
@@ -46,11 +53,23 @@ enum Snapshots {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var systemEvents: SystemEventMonitor?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-        guard let directory = Snapshots.outputDirectory else { return }
         MainActor.assumeIsolated {
-            Snapshots.render(store: AppState.store, to: directory)
+            if let directory = Snapshots.outputDirectory {
+                Snapshots.render(store: AppState.store, to: directory)
+                NSApp.terminate(nil)
+                return
+            }
+            let store = AppState.store
+            systemEvents = SystemEventMonitor { store.handle($0) }
+            store.handle(.launched)
         }
-        NSApp.terminate(nil)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        guard Snapshots.outputDirectory == nil else { return }
+        MainActor.assumeIsolated { AppState.store.handle(.willQuit) }
     }
 }

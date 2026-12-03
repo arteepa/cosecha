@@ -14,7 +14,19 @@ everything lives in a SQLite file on your Mac.
 - Add time manually (`1:30`, `1.5`, `90m`, `2h`) on any day; edit or delete entries
 - Day navigation (⌘← / ⌘→, ⌘T for today), day and week totals
 - **Manage…** window for projects (color, client, archive), tasks and clients
-- Timers survive quitting and relaunching (start time is stored, not counted in memory)
+- Timers survive relaunching when auto-stop on quit is off (start time is stored, not counted in memory)
+
+## Auto-stop
+
+Like Clockify's Mac app, the timer can stop by itself (Manage… → **Timer**). Time is cut at the
+moment of the event, and the popover says why the timer stopped, with a Resume link.
+
+| Setting | Default | Notes |
+|---|---|---|
+| Mac goes to sleep / lid closes | on | `NSWorkspace.willSleepNotification` |
+| Screen locks | off | `com.apple.screenIsLocked` |
+| Cosecha quits / Mac shuts down or logs out | on | also stops a timer left by a crash at its last heartbeat (`timer_alive_at`, refreshed every 30 s) |
+| Every day at a set time | off | also applied on wake/launch for a stop time missed while asleep or closed |
 
 ## Build and run
 
@@ -32,7 +44,8 @@ To install it, copy `build/Cosecha.app` to `/Applications`.
 
 `~/Library/Application Support/Cosecha/cosecha.sqlite` (override with `COSECHA_DB=/path/to.sqlite`).
 Schema lives in `Sources/Cosecha/Database.swift`: `clients`, `projects`, `tasks`, `time_entries`.
-`time_entries.seconds` is the accumulated time; `timer_started_at` is set while running.
+`time_entries.seconds` is the accumulated time; `timer_started_at` is set while running and
+`timer_alive_at` is its heartbeat.
 
 Dev aid: `COSECHA_DB=/tmp/demo.sqlite build/Cosecha.app/Contents/MacOS/Cosecha --snapshot /tmp/shots`
 renders the popover and Manage window to PNGs.

@@ -14,6 +14,15 @@ final class Store {
     private(set) var now: Date
     private(set) var lastUsedProjectId: Int64?
     var lastError: String?
+    /// Why the timer last stopped by itself; cleared when a timer starts or on dismiss.
+    var autoStopNotice: AutoStopNotice?
+
+    var autoStopSettings: AutoStopSettings {
+        didSet {
+            if let defaults { autoStopSettings.save(to: defaults) }
+            applyScheduledStop()
+        }
+    }
 
     var selectedDay: Date {
         didSet {
@@ -29,16 +38,22 @@ final class Store {
     @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private var ticker: Timer?
     @ObservationIgnored private var lastSeenToday: Date
+    @ObservationIgnored private let defaults: UserDefaults?
+    @ObservationIgnored private var lastHeartbeat: Date = .distantPast
     private var weekStoredSeconds: Double = 0
     private var projectsById: [Int64: Project] = [:]
     private var clientsById: [Int64: Client] = [:]
     private var tasksById: [Int64: TaskItem] = [:]
 
-    init(databasePath: String, clock: @escaping () -> Date = Date.init, calendar: Calendar = .current) throws {
+    /// `defaults: nil` keeps auto-stop settings in memory only (tests).
+    init(databasePath: String, clock: @escaping () -> Date = Date.init, calendar: Calendar = .current,
+         defaults: UserDefaults? = nil) throws {
         self.databasePath = databasePath
         self.db = try Database(path: databasePath)
         self.clock = clock
         self.calendar = calendar
+        self.defaults = defaults
+        self.autoStopSettings = defaults.map(AutoStopSettings.init(defaults:)) ?? AutoStopSettings()
         let now = clock()
         self.now = now
         self.selectedDay = calendar.startOfDay(for: now)
@@ -57,7 +72,7 @@ final class Store {
             path = dir.appendingPathComponent("cosecha.sqlite").path
         }
         do {
-            return try Store(databasePath: path)
+            return try Store(databasePath: path, defaults: .standard)
         } catch {
             fatalError("Cosecha could not open its database: \(error.localizedDescription)")
         }
@@ -132,13 +147,14 @@ final class Store {
                 try stopRunningTimers(at: now)
                 try db.run(
                     """
-                    INSERT INTO time_entries (project_id, task_id, notes, spent_date, seconds, timer_started_at, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, 0, ?, ?, ?)
+                    INSERT INTO time_entries (project_id, task_id, notes, spent_date, seconds, timer_started_at, timer_alive_at, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)
                     """,
                     [.int(projectId), .optional(taskId), .text(notes.trimmed), .text(DayKey.string(today, calendar: calendar)),
-                     .double(now), .double(now), .double(now)]
+                     .double(now), .double(now), .double(now), .double(now)]
                 )
             }
+            autoStopNotice = nil
             if selectedDay != today { selectedDay = today }
         }
     }
@@ -169,10 +185,11 @@ final class Store {
             try db.transaction {
                 try stopRunningTimers(at: now)
                 try db.run(
-                    "UPDATE time_entries SET timer_started_at = ?, updated_at = ? WHERE id = ?",
-                    [.double(now), .double(now), .int(entry.id)]
+                    "UPDATE time_entries SET timer_started_at = ?, timer_alive_at = ?, updated_at = ? WHERE id = ?",
+                    [.double(now), .double(now), .double(now), .int(entry.id)]
                 )
             }
+            autoStopNotice = nil
         }
     }
 
@@ -182,7 +199,7 @@ final class Store {
             try db.run(
                 """
                 UPDATE time_entries
-                SET seconds = seconds + MAX(0, ? - timer_started_at), timer_started_at = NULL, updated_at = ?
+                SET seconds = seconds + MAX(0, ? - timer_started_at), timer_started_at = NULL, timer_alive_at = NULL, updated_at = ?
                 WHERE id = ? AND timer_started_at IS NOT NULL
                 """,
                 [.double(now), .double(now), .int(entry.id)]
@@ -220,16 +237,91 @@ final class Store {
         perform { try db.run("DELETE FROM time_entries WHERE id = ?", [.int(entry.id)]) }
     }
 
-    private func stopRunningTimers(at now: Double) throws {
+    /// Stops every running timer, counting time up to `time` (never below zero).
+    private func stopRunningTimers(at time: Double) throws {
         try db.run(
             """
             UPDATE time_entries
-            SET seconds = seconds + MAX(0, ? - timer_started_at), timer_started_at = NULL, updated_at = ?
+            SET seconds = seconds + MAX(0, ? - timer_started_at), timer_started_at = NULL, timer_alive_at = NULL, updated_at = ?
             WHERE timer_started_at IS NOT NULL
             """,
-            [.double(now), .double(now)]
+            [.double(time), .double(clock().timeIntervalSince1970)]
         )
     }
+
+    // MARK: - Auto-stop
+
+    func handle(_ event: SystemEvent) {
+        let settings = autoStopSettings
+        switch event {
+        case .launched:
+            applyScheduledStop()
+            if settings.onQuit { stopTimerLeftByUnexpectedQuit() }
+        case .didWake:
+            applyScheduledStop()
+            now = clock()
+        case .willSleep:
+            if settings.onSleep { autoStop(at: clock(), reason: .sleep) }
+        case .screenLocked:
+            if settings.onScreenLock { autoStop(at: clock(), reason: .screenLock) }
+        case .willPowerOff:
+            if settings.onQuit { autoStop(at: clock(), reason: .shutdown) }
+        case .willQuit:
+            if settings.onQuit { autoStop(at: clock(), reason: .quit) }
+        }
+    }
+
+    /// Runs every second while a timer is running: refreshes `now`, persists the
+    /// heartbeat every 30 s and enforces the daily stop time.
+    func heartbeat() {
+        now = clock()
+        guard running != nil else { return }
+        if now.timeIntervalSince(lastHeartbeat) >= Self.heartbeatInterval {
+            lastHeartbeat = now
+            _ = try? db.run("UPDATE time_entries SET timer_alive_at = ? WHERE timer_started_at IS NOT NULL",
+                        [.double(now.timeIntervalSince1970)])
+        }
+        applyScheduledStop()
+    }
+
+    /// The most recent daily stop time at or before `date`, if that option is on.
+    func latestScheduledStop(atOrBefore date: Date) -> Date? {
+        let settings = autoStopSettings
+        guard settings.atTimeEnabled,
+              var cutoff = calendar.date(bySettingHour: settings.atMinuteOfDay / 60, minute: settings.atMinuteOfDay % 60,
+                                         second: 0, of: date) else { return nil }
+        if cutoff > date, let previous = calendar.date(byAdding: .day, value: -1, to: cutoff) { cutoff = previous }
+        return cutoff
+    }
+
+    private func applyScheduledStop() {
+        guard let start = running?.timerStartedAt, let cutoff = latestScheduledStop(atOrBefore: clock()),
+              start < cutoff else { return }
+        autoStop(at: cutoff, reason: .scheduled)
+    }
+
+    /// With "stop when Cosecha quits" on, a timer still running at launch means the app
+    /// died without quitting (crash, force quit, power loss): stop it at its last heartbeat.
+    /// A fresh heartbeat (quick relaunch) or a timer from before heartbeats existed is left alone.
+    private func stopTimerLeftByUnexpectedQuit() {
+        guard let running, let start = running.timerStartedAt,
+              let alive = try? db.query("SELECT timer_alive_at FROM time_entries WHERE id = ?", [.int(running.id)], {
+                  $0.optionalDouble(0)
+              }).first.flatMap({ $0 }) else { return }
+        let aliveAt = max(Date(timeIntervalSince1970: alive), start)
+        guard clock().timeIntervalSince(aliveAt) > Self.staleHeartbeat else { return }
+        autoStop(at: aliveAt, reason: .unexpectedQuit)
+    }
+
+    private func autoStop(at date: Date, reason: AutoStopReason) {
+        guard let running else { return }
+        perform { try stopRunningTimers(at: date.timeIntervalSince1970) }
+        autoStopNotice = AutoStopNotice(entryId: running.id, reason: reason, stoppedAt: date)
+    }
+
+    private static let heartbeatInterval: TimeInterval = 30
+    /// Comfortably above the heartbeat interval so App Nap timer coalescing can't trip it.
+    private static let staleHeartbeat: TimeInterval = 120
 
     // MARK: - Projects, tasks, clients
 
@@ -350,15 +442,13 @@ final class Store {
             ticker = nil
         } else if ticker == nil {
             let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.tick() }
+                MainActor.assumeIsolated { self?.heartbeat() }
             }
             timer.tolerance = 0.2
             RunLoop.main.add(timer, forMode: .common)
             ticker = timer
         }
     }
-
-    private func tick() { now = clock() }
 
     private static let entrySelect =
         "SELECT id, project_id, task_id, notes, spent_date, seconds, timer_started_at FROM time_entries"
