@@ -51,7 +51,8 @@ enum DayKey {
     }
 }
 
-/// Parses and formats durations the way Harvest does: "1:30", "1.5" (hours), "90m", "2h".
+/// Parses durations the way Harvest does ("1:30", "1.5" hours, "90m", "2h", plus "1:30:15"),
+/// and formats every duration Cosecha shows as H:MM:SS.
 enum DurationText {
     static func parse(_ input: String) -> Double? {
         let text = input.trimmingCharacters(in: .whitespaces).lowercased().replacingOccurrences(of: ",", with: ".")
@@ -59,11 +60,15 @@ enum DurationText {
 
         if text.contains(":") {
             let parts = text.split(separator: ":", omittingEmptySubsequences: false)
-            guard parts.count == 2,
-                  let hours = parts[0].isEmpty ? 0 : Int(parts[0]),
-                  let minutes = parts[1].isEmpty ? 0 : Int(parts[1]),
-                  hours >= 0, (0..<60).contains(minutes) else { return nil }
-            return Double(hours * 3600 + minutes * 60)
+            guard (2...3).contains(parts.count) else { return nil }
+            let numbers = parts.map { $0.isEmpty ? 0 : Int($0) }
+            guard let hours = numbers[0], let minutes = numbers[1], hours >= 0, (0..<60).contains(minutes) else { return nil }
+            var seconds = 0
+            if parts.count == 3 {
+                guard let s = numbers[2], (0..<60).contains(s) else { return nil }
+                seconds = s
+            }
+            return Double(hours * 3600 + minutes * 60 + seconds)
         }
         if text.hasSuffix("m"), let minutes = Double(text.dropLast().trimmingCharacters(in: .whitespaces)), minutes >= 0 {
             return (minutes * 60).rounded()
@@ -73,13 +78,8 @@ enum DurationText {
         return (hours * 3600).rounded()
     }
 
+    /// "0:05:09", "12:00:00". Seconds are always shown so running totals visibly tick.
     static func format(_ seconds: Double) -> String {
-        let totalMinutes = max(0, Int(seconds) / 60)
-        return String(format: "%d:%02d", totalMinutes / 60, totalMinutes % 60)
-    }
-
-    /// Running-clock style with seconds, for the menu bar: "0:05:09", "12:00:00".
-    static func clock(_ seconds: Double) -> String {
         let total = max(0, Int(seconds))
         return String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
     }

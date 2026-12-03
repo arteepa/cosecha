@@ -110,7 +110,7 @@ struct EntryForm: View {
     private var timeHint: String {
         if entry?.isRunning == true { return "Timer running" }
         if entry == nil && store.isSelectedDayToday { return "Leave empty to start a timer" }
-        return "e.g. 1:30 or 1.5"
+        return "e.g. 1:30, 1:30:15 or 1.5"
     }
 
     private func save() {

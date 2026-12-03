@@ -23,19 +23,23 @@ final class TestClock {
         #expect(DurationText.parse("-1") == nil)
     }
 
-    @Test func formatsHoursAndMinutes() {
-        #expect(DurationText.format(0) == "0:00")
-        #expect(DurationText.format(59) == "0:00")
-        #expect(DurationText.format(5400) == "1:30")
-        #expect(DurationText.format(36000 + 61) == "10:01")
+    @Test func formatsWithSeconds() {
+        #expect(DurationText.format(0) == "0:00:00")
+        #expect(DurationText.format(59) == "0:00:59")
+        #expect(DurationText.format(309.9) == "0:05:09")
+        #expect(DurationText.format(5400) == "1:30:00")
+        #expect(DurationText.format(36000 + 61) == "10:01:01")
+        #expect(DurationText.format(-5) == "0:00:00")
     }
 
-    @Test func formatsRunningClockWithSeconds() {
-        #expect(DurationText.clock(0) == "0:00:00")
-        #expect(DurationText.clock(309.9) == "0:05:09")
-        #expect(DurationText.clock(5400) == "1:30:00")
-        #expect(DurationText.clock(36000 + 61) == "10:01:01")
-        #expect(DurationText.clock(-5) == "0:00:00")
+    @Test func parsesSecondsAndRoundTripsFormat() {
+        #expect(DurationText.parse("1:30:15") == 5415)
+        #expect(DurationText.parse("0:00:59") == 59)
+        #expect(DurationText.parse("1:30:60") == nil)
+        #expect(DurationText.parse("1:2:3:4") == nil)
+        for seconds in [0.0, 59, 5415, 36061] {
+            #expect(DurationText.parse(DurationText.format(seconds)) == seconds)
+        }
     }
 }
 

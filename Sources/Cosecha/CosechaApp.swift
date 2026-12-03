@@ -37,7 +37,7 @@ struct MenuBarLabel: View {
             // The status bar draws label Text in its own proportional font and ignores
             // .monospacedDigit(), so the item jittered every second. Drawing the icon and
             // the clock into one image with tabular digits keeps its width fixed.
-            Image(nsImage: MenuBarIcon.running(clock: DurationText.clock(running.total(at: store.now))))
+            Image(nsImage: MenuBarIcon.running(clock: DurationText.format(running.total(at: store.now))))
         } else {
             Image(systemName: "clock")
         }
