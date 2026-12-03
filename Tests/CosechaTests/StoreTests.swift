@@ -29,6 +29,14 @@ final class TestClock {
         #expect(DurationText.format(5400) == "1:30")
         #expect(DurationText.format(36000 + 61) == "10:01")
     }
+
+    @Test func formatsRunningClockWithSeconds() {
+        #expect(DurationText.clock(0) == "0:00:00")
+        #expect(DurationText.clock(309.9) == "0:05:09")
+        #expect(DurationText.clock(5400) == "1:30:00")
+        #expect(DurationText.clock(36000 + 61) == "10:01:01")
+        #expect(DurationText.clock(-5) == "0:00:00")
+    }
 }
 
 @MainActor

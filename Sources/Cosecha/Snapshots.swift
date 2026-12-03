@@ -23,11 +23,16 @@ enum Snapshots {
         for (name, view) in shots {
             write(view, to: directory.appendingPathComponent("\(name).png"))
         }
+        for (name, appearance) in [("menubar-light", NSAppearance.Name.aqua), ("menubar-dark", .darkAqua)] {
+            let label = AnyView(MenuBarLabel(store: store).padding(.horizontal, 8).frame(height: 24))
+            write(label, to: directory.appendingPathComponent("\(name).png"), appearance: NSAppearance(named: appearance))
+        }
     }
 
     @MainActor
-    private static func write(_ view: AnyView, to url: URL) {
+    private static func write(_ view: AnyView, to url: URL, appearance: NSAppearance? = nil) {
         let hosting = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)))
+        hosting.appearance = appearance
         let size = hosting.fittingSize
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = hosting

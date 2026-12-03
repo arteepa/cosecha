@@ -77,6 +77,12 @@ enum DurationText {
         let totalMinutes = max(0, Int(seconds) / 60)
         return String(format: "%d:%02d", totalMinutes / 60, totalMinutes % 60)
     }
+
+    /// Running-clock style with seconds, for the menu bar: "0:05:09", "12:00:00".
+    static func clock(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds))
+        return String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
+    }
 }
 
 enum Palette {
