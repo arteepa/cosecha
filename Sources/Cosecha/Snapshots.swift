@@ -65,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let store = AppState.store
             systemEvents = SystemEventMonitor { store.handle($0) }
             store.handle(.launched)
+            LaunchAtLogin.shared.applyDefaultOnFirstLaunch()
         }
     }
 

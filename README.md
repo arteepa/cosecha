@@ -16,6 +16,13 @@ everything lives in a SQLite file on your Mac.
 - **Manage…** window for projects (color, client, archive), tasks and clients
 - Timers survive relaunching when auto-stop on quit is off (start time is stored, not counted in memory)
 
+## Open at login
+
+Cosecha adds itself to macOS Login Items the first time it runs as an app, so it is back in the
+menu bar after a restart. Turn it off in Manage… → **Timer** → *Open Cosecha when I log in*
+(it also appears in System Settings → General → Login Items). It uses `SMAppService.mainApp`,
+which points at the app's current location, so run it from `/Applications`, not `build/`.
+
 ## Auto-stop
 
 Like Clockify's Mac app, the timer can stop by itself (Manage… → **Timer**). Time is cut at the
@@ -38,7 +45,11 @@ open build/Cosecha.app
 swift test                    # model/timer logic tests
 ```
 
-To install it, copy `build/Cosecha.app` to `/Applications`.
+To install it (needed for open at login), copy it to `/Applications`:
+
+```bash
+pkill -x Cosecha; rm -rf /Applications/Cosecha.app && ditto build/Cosecha.app /Applications/Cosecha.app && open /Applications/Cosecha.app
+```
 
 ## Data
 
@@ -58,6 +69,6 @@ a Core Data model with `HProject`, `HTask`, `HClient` and `HDayEntry` (`spentAt`
 
 ## Next milestones (ideas)
 
-- Idle detection ("you were away 25 min, discard?"), global start/stop shortcut, launch at login
+- Idle detection ("you were away 25 min, discard?"), global start/stop shortcut
 - Reports: week/month views, per-project/client totals, CSV export
 - Billable flags and rates per project/task, budgets

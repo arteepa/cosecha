@@ -241,6 +241,7 @@ struct TimerTab: View {
     var body: some View {
         @Bindable var store = store
         Form {
+            LaunchAtLoginSection()
             Section {
                 Toggle("When the Mac goes to sleep or the lid closes", isOn: $store.autoStopSettings.onSleep)
                 Toggle("When the screen locks", isOn: $store.autoStopSettings.onScreenLock)
@@ -275,6 +276,38 @@ struct TimerTab: View {
             let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
             store.autoStopSettings.atMinuteOfDay = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
         }
+    }
+}
+
+struct LaunchAtLoginSection: View {
+    private let launchAtLogin = LaunchAtLogin.shared
+
+    var body: some View {
+        Section {
+            Toggle("Open Cosecha when I log in", isOn: Binding {
+                launchAtLogin.isEnabled || launchAtLogin.needsApproval
+            } set: {
+                launchAtLogin.setEnabled($0)
+            })
+            if launchAtLogin.needsApproval {
+                HStack {
+                    Text("macOS needs you to allow Cosecha in Login Items.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Open Login Items…") { launchAtLogin.openLoginItemsSettings() }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                }
+            }
+            if let error = launchAtLogin.lastError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        } header: {
+            Text("Startup")
+        }
+        .onAppear { launchAtLogin.refresh() }
     }
 }
 
