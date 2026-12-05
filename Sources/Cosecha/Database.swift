@@ -111,6 +111,7 @@ struct Row {
     func isNull(_ column: Int32) -> Bool { sqlite3_column_type(statement, column) == SQLITE_NULL }
     func optionalInt(_ column: Int32) -> Int64? { isNull(column) ? nil : int(column) }
     func optionalDouble(_ column: Int32) -> Double? { isNull(column) ? nil : double(column) }
+    func optionalString(_ column: Int32) -> String? { isNull(column) ? nil : string(column) }
 }
 
 enum Schema {
@@ -152,6 +153,26 @@ enum Schema {
         // Heartbeat of the running timer (unix time), refreshed while Cosecha runs. Lets a
         // timer left running by a crash be stopped at the last moment it was really tracked.
         "ALTER TABLE time_entries ADD COLUMN timer_alive_at REAL;",
+        // Milestone 3: wall-clock start/end of entries, and favorites.
+        """
+        ALTER TABLE time_entries ADD COLUMN started_at REAL;
+        ALTER TABLE time_entries ADD COLUMN ended_at REAL;
+        UPDATE time_entries SET started_at = timer_started_at WHERE timer_started_at IS NOT NULL AND seconds = 0;
+        CREATE TABLE favorites (
+            id INTEGER PRIMARY KEY,
+            project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            task_id INTEGER REFERENCES tasks(id) ON DELETE CASCADE,
+            sort_order INTEGER NOT NULL DEFAULT 0
+        );
+        """,
+        // Milestone 4: billable flag and hourly rate. An entry is billable when both its
+        // project and its task are; its rate is the task's, else the project's, else the default.
+        """
+        ALTER TABLE projects ADD COLUMN billable INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE projects ADD COLUMN hourly_rate REAL;
+        ALTER TABLE tasks ADD COLUMN billable INTEGER NOT NULL DEFAULT 1;
+        ALTER TABLE tasks ADD COLUMN hourly_rate REAL;
+        """,
     ]
 
     static func migrate(_ db: Database) throws {

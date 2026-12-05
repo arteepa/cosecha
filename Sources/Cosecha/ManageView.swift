@@ -1,20 +1,132 @@
 import AppKit
 import SwiftUI
 
-/// Window for managing projects, tasks and clients.
+/// A page of the Manage window. The sidebar splits what you track (projects, tasks…)
+/// from how the app behaves (general, shortcuts, data).
+enum ManageSection: String, CaseIterable, Identifiable {
+    case projects, tasks, clients, favorites, billing
+    case general, shortcuts, data
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .projects: return "Projects"
+        case .tasks: return "Tasks"
+        case .clients: return "Clients"
+        case .favorites: return "Favorites"
+        case .billing: return "Billing"
+        case .general: return "General"
+        case .shortcuts: return "Shortcuts"
+        case .data: return "Data & Backups"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .projects: return "folder"
+        case .tasks: return "checklist"
+        case .clients: return "person.2"
+        case .favorites: return "star"
+        case .billing: return "dollarsign.circle"
+        case .general: return "gearshape"
+        case .shortcuts: return "command"
+        case .data: return "externaldrive"
+        }
+    }
+
+    enum Group: CaseIterable {
+        case workspace, app
+        var title: String { self == .workspace ? "Workspace" : "Settings" }
+    }
+
+    var group: Group {
+        switch self {
+        case .projects, .tasks, .clients, .favorites, .billing: return .workspace
+        case .general, .shortcuts, .data: return .app
+        }
+    }
+
+    /// Form pages bring their own insets; list pages need padding around them.
+    var isForm: Bool {
+        switch self {
+        case .billing, .general, .shortcuts, .data: return true
+        case .projects, .tasks, .clients, .favorites: return false
+        }
+    }
+}
+
+/// Which page the Manage window shows. Set it before opening the window to land on a page
+/// (e.g. Reports → Billing); it is remembered between launches.
+@MainActor
+@Observable
+final class ManageNavigation {
+    @ObservationIgnored private let defaults: UserDefaults
+    private static let key = "manageSection"
+
+    var section: ManageSection {
+        didSet { defaults.set(section.rawValue, forKey: Self.key) }
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        section = defaults.string(forKey: Self.key).flatMap(ManageSection.init(rawValue:)) ?? .projects
+    }
+}
+
+/// Window for managing projects, tasks and clients, plus the app's settings.
 struct ManageView: View {
     static let windowId = "manage"
+    @Environment(ManageNavigation.self) private var navigation
 
     var body: some View {
-        TabView {
-            ProjectsTab().tabItem { Text("Projects") }
-            TasksTab().tabItem { Text("Tasks") }
-            ClientsTab().tabItem { Text("Clients") }
-            TimerTab().tabItem { Text("Timer") }
-            DataTab().tabItem { Text("Data") }
+        NavigationSplitView {
+            List(selection: selection) {
+                ForEach(ManageSection.Group.allCases, id: \.self) { group in
+                    Section(group.title) {
+                        ForEach(ManageSection.allCases.filter { $0.group == group }) { section in
+                            Label(section.title, systemImage: section.symbol).tag(section)
+                        }
+                    }
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 170, ideal: 180, max: 240)
+        } detail: {
+            page(navigation.section)
+                .padding(navigation.section.isForm ? 0 : 16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .navigationTitle(navigation.section.title)
         }
-        .padding()
-        .frame(minWidth: 560, minHeight: 380)
+        .background(sectionShortcuts)
+        .frame(minWidth: 760, minHeight: 460)
+    }
+
+    /// The sidebar can't be emptied: clicking blank space keeps the current page.
+    private var selection: Binding<ManageSection?> {
+        Binding(get: { navigation.section }, set: { if let section = $0 { navigation.section = section } })
+    }
+
+    @ViewBuilder
+    private func page(_ section: ManageSection) -> some View {
+        switch section {
+        case .projects: ProjectsTab()
+        case .tasks: TasksTab()
+        case .clients: ClientsTab()
+        case .favorites: FavoritesTab()
+        case .billing: BillingTab()
+        case .general: TimerTab()
+        case .shortcuts: ShortcutsTab()
+        case .data: DataTab()
+        }
+    }
+
+    /// ⌘1…⌘8 jump to a page, in sidebar order.
+    private var sectionShortcuts: some View {
+        ForEach(Array(ManageSection.allCases.enumerated()), id: \.element) { index, section in
+            Button(section.title) { navigation.section = section }
+                .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+        }
+        .hidden()
     }
 }
 
@@ -90,6 +202,17 @@ private struct ProjectRow: View {
                 }
             ), keep: project.clientId)
             .frame(width: 170)
+
+            RateField(rate: project.hourlyRate, placeholder: "Default") { rate in
+                var updated = project
+                updated.hourlyRate = rate
+                store.updateProject(updated)
+            }
+            .id("p\(project.id)-\(project.hourlyRate ?? -1)")
+            .disabled(!project.billable)
+            .help(project.billable
+                ? "Hourly rate for this project. Empty uses the default rate."
+                : "Non-billable project. Turn on Billable in Billing to set a rate.")
 
             Button(project.archived ? "Unarchive" : "Archive") {
                 var updated = project
@@ -237,11 +360,26 @@ private struct NamedRow: View {
 
 struct TimerTab: View {
     @Environment(Store.self) private var store
+    @Environment(AppSettings.self) private var settings
 
     var body: some View {
         @Bindable var store = store
+        @Bindable var settings = settings
         Form {
             LaunchAtLoginSection()
+            Section {
+                Toggle("Ask what to do with idle time", isOn: $settings.idleDetectionEnabled)
+                Stepper(value: $settings.idleThresholdMinutes, in: 1...120) {
+                    Text("Idle after \(settings.idleThresholdMinutes) minute\(settings.idleThresholdMinutes == 1 ? "" : "s") without keyboard or mouse")
+                }
+                .disabled(!settings.idleDetectionEnabled)
+            } header: {
+                Text("Idle time")
+            } footer: {
+                Text("When you come back you can keep the idle time, remove it, stop the timer when you went idle, or move it to a new entry. Sleep is idle time too when the timer doesn't stop on sleep.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Section {
                 Toggle("When the Mac goes to sleep or the lid closes", isOn: $store.autoStopSettings.onSleep)
                 Toggle("When the screen locks", isOn: $store.autoStopSettings.onScreenLock)
@@ -311,20 +449,237 @@ struct LaunchAtLoginSection: View {
     }
 }
 
-private struct DataTab: View {
-    @Environment(Store.self) private var store
+struct ShortcutsTab: View {
+    @Environment(AppSettings.self) private var settings
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Everything is stored locally in a SQLite database:")
-            Text(store.databasePath)
-                .font(.system(.body, design: .monospaced))
-                .textSelection(.enabled)
-            Button("Show in Finder") {
-                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: store.databasePath)])
+        Form {
+            Section {
+                ForEach(ShortcutAction.allCases) { action in
+                    LabeledContent {
+                        ShortcutRecorder(shortcut: settings.shortcut(for: action)) {
+                            AppController.shared.setShortcut($0, for: action)
+                        }
+                    } label: {
+                        Text(action.title)
+                        if settings.unavailableShortcuts.contains(action) {
+                            Text("Already used by another app. Pick a different combination.")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                    }
+                }
+            } header: {
+                Text("Global shortcuts")
+            } footer: {
+                HStack {
+                    Text("They work from any app. Use at least one of ⌘ ⌥ ⌃.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Restore Defaults") { AppController.shared.restoreDefaultShortcuts() }
+                }
             }
-            Spacer()
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .formStyle(.grouped)
+    }
+}
+
+struct DataTab: View {
+    @Environment(Store.self) private var store
+    @Environment(AppSettings.self) private var settings
+    @Environment(BackupManager.self) private var backups
+
+    var body: some View {
+        @Bindable var settings = settings
+        Form {
+            Section("Database") {
+                Text("Everything is stored locally in a SQLite database:")
+                HStack {
+                    Text(store.databasePath)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                    Spacer()
+                    Button("Show in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: store.databasePath)])
+                    }
+                }
+            }
+            Section("Backups") {
+                Toggle("Back up automatically every day", isOn: $settings.backupsEnabled)
+                Picker("Location", selection: Binding(
+                    get: { settings.backupLocation },
+                    set: { location in
+                        if location == .custom { backups.chooseCustomFolder() } else { settings.backupLocation = location }
+                    }
+                )) {
+                    ForEach(BackupLocation.allCases) { location in
+                        Text(location.title).tag(location)
+                            .disabled(location == .iCloudDrive && !BackupLocation.iCloudDriveAvailable)
+                    }
+                }
+                LabeledContent("Folder") {
+                    HStack {
+                        Text(backups.folder.path)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                        if settings.backupLocation == .custom {
+                            Button("Change…") { backups.chooseCustomFolder() }
+                        }
+                    }
+                }
+                Stepper("Keep the last \(settings.backupsToKeep) backups", value: $settings.backupsToKeep, in: 1...90)
+                HStack {
+                    Button("Back Up Now") { backups.backUpNow() }
+                    Button("Show Backups") { backups.showInFinder() }
+                    Spacer()
+                    if let error = backups.lastError {
+                        Text(error).font(.caption).foregroundStyle(.red).lineLimit(2)
+                    } else if let last = settings.lastBackupAt {
+                        Text("Last backup \(last.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("No backups yet").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Text("To restore one, quit Cosecha and put the backup in place of cosecha.sqlite (keep the name cosecha.sqlite and remove any cosecha.sqlite-wal and -shm files next to it).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// Billable flags, hourly rates and currency.
+struct BillingTab: View {
+    @Environment(Store.self) private var store
+    @Environment(AppSettings.self) private var settings
+
+    var body: some View {
+        @Bindable var settings = settings
+        Form {
+            Section {
+                Picker("Currency", selection: $settings.currencyCode) {
+                    ForEach(currencies, id: \.self) { code in
+                        Text("\(code) – \(Locale.current.localizedString(forCurrencyCode: code) ?? code)").tag(code)
+                    }
+                }
+                LabeledContent("Default hourly rate") {
+                    RateField(rate: settings.defaultHourlyRate, placeholder: "None") { settings.defaultHourlyRate = $0 }
+                        .id(settings.defaultHourlyRate)
+                }
+            } footer: {
+                Text("An entry is billable when its project and its task are both billable. Its rate is the task's rate if set, otherwise the project's, otherwise the default.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Projects") {
+                ForEach(store.activeProjects) { project in
+                    HStack {
+                        Circle().fill(Color(hex: project.colorHex)).frame(width: 9, height: 9)
+                        Text(project.name)
+                        if let client = store.client(project.clientId) {
+                            Text(client.name).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Toggle("Billable", isOn: Binding(get: { project.billable }, set: { value in
+                            var updated = project
+                            updated.billable = value
+                            store.updateProject(updated)
+                        }))
+                        .toggleStyle(.checkbox)
+                        RateField(rate: project.hourlyRate, placeholder: "Default") { rate in
+                            var updated = project
+                            updated.hourlyRate = rate
+                            store.updateProject(updated)
+                        }
+                        .id("p\(project.id)-\(project.hourlyRate ?? -1)")
+                        .disabled(!project.billable)
+                    }
+                }
+            }
+            Section("Tasks") {
+                ForEach(store.tasks.filter { !$0.archived }) { task in
+                    HStack {
+                        Text(task.name)
+                        Spacer()
+                        Toggle("Billable", isOn: Binding(get: { task.billable }, set: { value in
+                            var updated = task
+                            updated.billable = value
+                            store.updateTask(updated)
+                        }))
+                        .toggleStyle(.checkbox)
+                        RateField(rate: task.hourlyRate, placeholder: "Project's") { rate in
+                            var updated = task
+                            updated.hourlyRate = rate
+                            store.updateTask(updated)
+                        }
+                        .id("t\(task.id)-\(task.hourlyRate ?? -1)")
+                        .disabled(!task.billable)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var currencies: [String] {
+        var codes = Set(Locale.commonISOCurrencyCodes)
+        codes.insert(settings.currencyCode)
+        return codes.sorted()
+    }
+}
+
+/// Hourly rate input. Empty means "not set"; commits on Return or when focus leaves.
+struct RateField: View {
+    let rate: Double?
+    let placeholder: String
+    let onCommit: (Double?) -> Void
+    @State private var text: String
+    @FocusState private var focused: Bool
+
+    init(rate: Double?, placeholder: String, onCommit: @escaping (Double?) -> Void) {
+        self.rate = rate
+        self.placeholder = placeholder
+        self.onCommit = onCommit
+        _text = State(initialValue: rate.map(Self.format) ?? "")
+    }
+
+    var body: some View {
+        HStack(spacing: 3) {
+            TextField("Hourly rate", text: $text, prompt: Text(placeholder))
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .multilineTextAlignment(.trailing)
+                .frame(width: 80)
+                .focused($focused)
+                .onSubmit(commit)
+                .onChange(of: focused) { if !focused { commit() } }
+            Text("/h").foregroundStyle(.secondary)
+        }
+    }
+
+    static func format(_ rate: Double) -> String {
+        String(format: rate == rate.rounded() ? "%.0f" : "%.2f", rate)
+    }
+
+    static func parse(_ text: String) -> Double?? {
+        let cleaned = text.trimmed.replacingOccurrences(of: ",", with: ".")
+        if cleaned.isEmpty { return .some(nil) }
+        guard let value = Double(cleaned), value >= 0, value.isFinite else { return nil }
+        return .some(value)
+    }
+
+    private func commit() {
+        guard let parsed = Self.parse(text) else {
+            text = rate.map(Self.format) ?? ""
+            return
+        }
+        if parsed != rate { onCommit(parsed) }
     }
 }

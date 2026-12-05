@@ -4,7 +4,11 @@ import SwiftUI
 struct PopoverView: View {
     @Environment(Store.self) private var store
     @Environment(\.openWindow) private var openWindow
+    @Environment(PopoverRequests.self) private var requests
+    @Environment(AppSettings.self) private var settings
     @State private var mode: Mode
+    @State private var contentHeight: CGFloat = 0
+    @AppStorage("showTimeSummary") private var showingSummary = false
 
     init(initialMode: Mode = .list) {
         _mode = State(initialValue: initialMode)
@@ -19,6 +23,7 @@ struct PopoverView: View {
     var body: some View {
         VStack(spacing: 0) {
             DayHeader()
+            WeekBar()
             Divider()
             content
             if let notice = store.autoStopNotice {
@@ -34,14 +39,35 @@ struct PopoverView: View {
                 }
                 .padding(10)
             }
+            if showingSummary {
+                Divider()
+                SummaryPanel()
+            }
             Divider()
             footer
         }
         .frame(width: 380)
-        .onAppear { store.popoverOpened() }
+        // When the height changes (e.g. switching days) the window should keep its top edge
+        // under the menu bar and only move its bottom. Pin the content to the top and let
+        // TopAnchoredWindow size the window to it.
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(TopAnchoredWindow(contentHeight: contentHeight))
+        .onAppear {
+            store.popoverOpened()
+            takePendingMode()
+        }
+        .onChange(of: requests.pendingMode) { takePendingMode() }
         .onChange(of: store.selectedDay) {
             if case .edit = mode { mode = .list }
         }
+    }
+
+    private func takePendingMode() {
+        guard let pending = requests.pendingMode else { return }
+        requests.pendingMode = nil
+        if pending == .new && !store.isSelectedDayToday { store.goToToday() }
+        mode = pending
     }
 
     @ViewBuilder
@@ -66,6 +92,10 @@ struct PopoverView: View {
 
     private var entryList: some View {
         VStack(spacing: 0) {
+            if !store.visibleFavorites.isEmpty {
+                FavoritesBar()
+                Divider()
+            }
             if store.entries.isEmpty {
                 Text(store.isSelectedDayToday ? "Nothing tracked yet today." : "Nothing tracked on this day.")
                     .foregroundStyle(.secondary)
@@ -106,10 +136,31 @@ struct PopoverView: View {
                 openWindow(id: ManageView.windowId)
                 NSApp.bringToFront()
             }
+            .keyboardShortcut(",")
+            .help("Projects, tasks, clients, billing and settings (⌘,)")
+            Button("Reports") {
+                openWindow(id: ReportsView.windowId)
+                NSApp.bringToFront()
+            }
+            .keyboardShortcut("r")
             Spacer()
-            Text("Week \(DurationText.format(store.weekTotal))")
-                .font(.callout.monospacedDigit())
+            Button {
+                showingSummary.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    Text("Week \(DurationText.format(store.weekTotal))")
+                        .font(.callout.monospacedDigit())
+                    let amount = store.weekAmount(defaultRate: settings.defaultHourlyRate)
+                    if amount > 0 {
+                        Text("· \(MoneyText.format(amount, currency: settings.currencyCode, wholeUnits: true))")
+                            .font(.callout.monospacedDigit())
+                    }
+                    Image(systemName: showingSummary ? "chevron.down" : "chevron.up")
+                        .font(.caption2)
+                }
                 .foregroundStyle(.secondary)
+            }
+            .help(showingSummary ? "Hide time summary" : "Show today, yesterday, this week and this month")
             Spacer()
             Button("Quit") { NSApp.terminate(nil) }
                 .keyboardShortcut("q")
@@ -185,8 +236,19 @@ struct EntryRow: View {
     @Environment(Store.self) private var store
     let entry: TimeEntry
     let onEdit: () -> Void
+    @State private var confirmingDelete = false
 
     var body: some View {
+        if confirmingDelete {
+            DeleteConfirmation(onDelete: { store.delete(entry) }, onCancel: { confirmingDelete = false })
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+        } else {
+            row
+        }
+    }
+
+    @ViewBuilder private var row: some View {
         let project = store.project(entry.projectId)
         let client = store.client(project?.clientId)
         let task = store.task(entry.taskId)
@@ -204,6 +266,9 @@ struct EntryRow: View {
                 if let task { Text(task.name).font(.callout) }
                 if !entry.notes.isEmpty {
                     Text(entry.notes).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                }
+                if let range = timeRange {
+                    Text(range).font(.caption).foregroundStyle(.tertiary)
                 }
             }
             Spacer(minLength: 8)
@@ -230,8 +295,40 @@ struct EntryRow: View {
             Button(entry.isRunning ? "Stop timer" : "Start timer") {
                 entry.isRunning ? store.stop(entry) : store.resume(entry)
             }
+            Button(store.isFavorite(projectId: entry.projectId, taskId: entry.taskId) ? "Remove from Favorites" : "Add to Favorites") {
+                store.toggleFavorite(projectId: entry.projectId, taskId: entry.taskId)
+            }
             Divider()
-            Button("Delete", role: .destructive) { store.delete(entry) }
+            Button("Delete…", role: .destructive) { confirmingDelete = true }
+        }
+    }
+}
+
+extension EntryRow {
+    /// "9:00 AM – 10:30 AM", or "9:00 AM – now" while running.
+    fileprivate var timeRange: String? {
+        guard let start = entry.startedAt else { return nil }
+        let end = entry.isRunning ? "now" : entry.endedAt.map(ClockTime.format)
+        return end.map { "\(ClockTime.format(start)) – \($0)" } ?? "From \(ClockTime.format(start))"
+    }
+}
+
+/// Inline "are you sure" used before deleting an entry.
+struct DeleteConfirmation: View {
+    let onDelete: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        HStack {
+            Image(systemName: "trash").foregroundStyle(.red)
+            Text("Delete this time entry? This can't be undone.")
+                .font(.callout)
+            Spacer(minLength: 8)
+            Button("Cancel", action: onCancel)
+                .keyboardShortcut(.cancelAction)
+            Button("Delete", role: .destructive, action: onDelete)
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
         }
     }
 }
@@ -259,4 +356,56 @@ struct FirstProjectView: View {
         store.addProject(name: name, clientId: nil)
         name = ""
     }
+}
+
+/// Fits the hosting window to the content's height, keeping its top edge still so only the
+/// bottom moves. MenuBarExtra grows its window from the top on its own, but shrank it around
+/// its center, pulling it away from the menu bar; with the content able to fill a taller
+/// window it no longer shrinks it at all, so this does the shrinking (and growing) instead.
+struct TopAnchoredWindow: NSViewRepresentable {
+    let contentHeight: CGFloat
+
+    func makeNSView(context: Context) -> AnchorView { AnchorView() }
+
+    func updateNSView(_ nsView: AnchorView, context: Context) {
+        nsView.contentHeight = contentHeight
+    }
+
+    final class AnchorView: NSView {
+        private var observer: NSObjectProtocol?
+
+        var contentHeight: CGFloat = 0 {
+            didSet { if contentHeight != oldValue { fit() } }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
+            guard let window else { return }
+            // The height may have changed while the window was closed: fit it when it shows.
+            observer = NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.fit() }
+            }
+            fit()
+        }
+
+        private func fit() {
+            guard let window, window.isVisible, contentHeight > 0 else { return }
+            let frame = window.frame
+            let height = window.frameRect(forContentRect: NSRect(origin: .zero, size: NSSize(width: frame.width, height: contentHeight))).height
+            DebugLog.log("fit content \(contentHeight) window \(frame) -> height \(height)") // DEBUGLOG
+            guard abs(frame.height - height) > 0.5 else { return }
+            window.setFrame(NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height), display: true)
+        }
+    }
+}
+
+// DEBUGLOG — temporary
+import os
+enum DebugLog {
+    static let logger = Logger(subsystem: "local.cosecha.debug", category: "window")
+    static func log(_ message: String) { logger.notice("\(message, privacy: .public)") }
 }

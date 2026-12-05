@@ -12,10 +12,16 @@ struct EntryForm: View {
     @State private var notes: String
     @State private var durationText: String
     @State private var error: String?
+    @State private var confirmingDelete = false
+    @State private var startText: String
+    @State private var endText: String
+    @State private var pickerSearching = false
     private let initialDuration: String
+    private let initialStart: String
+    private let initialEnd: String
     @FocusState private var focus: Field?
 
-    private enum Field { case notes, duration }
+    private enum Field { case notes, duration, start, end }
 
     init(entry: TimeEntry?, store: Store, onDone: @escaping () -> Void) {
         self.entry = entry
@@ -27,6 +33,12 @@ struct EntryForm: View {
         _notes = State(initialValue: entry?.notes ?? "")
         _durationText = State(initialValue: duration)
         initialDuration = duration
+        let start = entry?.startedAt.map(ClockTime.format) ?? ""
+        let end = entry?.isRunning == true ? "" : entry?.endedAt.map(ClockTime.format) ?? ""
+        _startText = State(initialValue: start)
+        _endText = State(initialValue: end)
+        initialStart = start
+        initialEnd = end
     }
 
     private var startsTimer: Bool {
@@ -40,29 +52,14 @@ struct EntryForm: View {
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 10) {
                 GridRow {
                     Text("Project").foregroundStyle(.secondary).gridColumnAlignment(.trailing)
-                    Picker("Project", selection: $projectId) {
-                        if projectId == nil { Text("Choose a project…").tag(Int64?.none) }
-                        ForEach(store.projectGroups(including: entry?.projectId)) { group in
-                            Section(group.title) {
-                                ForEach(group.projects) { project in
-                                    Text(project.name).tag(Optional(project.id))
-                                }
-                            }
-                        }
-                    }
-                    .labelsHidden()
+                    ProjectPicker(selection: $projectId, including: entry?.projectId)
                 }
                 GridRow {
                     Text("Task").foregroundStyle(.secondary)
-                    Picker("Task", selection: $taskId) {
-                        Text("No task").tag(Int64?.none)
-                        let options = store.taskOptions(including: entry?.taskId)
-                        if !options.isEmpty { Divider() }
-                        ForEach(options) { task in
-                            Text(task.name).tag(Optional(task.id))
-                        }
+                    HStack(spacing: 6) {
+                        TaskPicker(selection: $taskId, including: entry?.taskId)
+                        FavoriteToggle(projectId: projectId, taskId: taskId)
                     }
-                    .labelsHidden()
                 }
                 GridRow(alignment: .top) {
                     Text("Notes").foregroundStyle(.secondary).padding(.top, 3)
@@ -82,29 +79,58 @@ struct EntryForm: View {
                         Text(timeHint).font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                GridRow {
+                    Text("From").foregroundStyle(.secondary)
+                    HStack {
+                        TextField("9:00", text: $startText)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 88)
+                            .monospacedDigit()
+                            .focused($focus, equals: .start)
+                        Text("to").foregroundStyle(.secondary)
+                        TextField(entry?.isRunning == true ? "now" : "10:30", text: $endText)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 88)
+                            .monospacedDigit()
+                            .focused($focus, equals: .end)
+                            .disabled(entry?.isRunning == true)
+                        Text("optional").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
+            .onPreferenceChange(PickerSearchingKey.self) { pickerSearching = $0 }
+            .onChange(of: startText) { fillDurationFromTimes() }
+            .onChange(of: endText) { fillDurationFromTimes() }
 
             if let error {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
 
-            HStack {
-                if let entry {
-                    Button("Delete", role: .destructive) {
-                        store.delete(entry)
-                        onDone()
-                    }
-                }
-                Spacer()
-                Button("Cancel", action: onDone)
-                    .keyboardShortcut(.cancelAction)
-                Button(startsTimer ? "Start timer" : "Save entry", action: save)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(projectId == nil)
+            if let entry, confirmingDelete {
+                DeleteConfirmation(onDelete: {
+                    store.delete(entry)
+                    onDone()
+                }, onCancel: { confirmingDelete = false })
+            } else {
+                buttons
             }
         }
         .padding(14)
         .onAppear { focus = .notes }
+    }
+
+    private var buttons: some View {
+        HStack {
+            if entry != nil {
+                Button("Delete…", role: .destructive) { confirmingDelete = true }
+            }
+            Spacer()
+            Button("Cancel", action: onDone)
+                .keyboardShortcut(pickerSearching ? nil : .cancelAction)
+            Button(startsTimer ? "Start timer" : "Save entry", action: save)
+                .keyboardShortcut(pickerSearching ? nil : .defaultAction)
+                .disabled(projectId == nil)
+        }
     }
 
     private var timeHint: String {
@@ -113,12 +139,42 @@ struct EntryForm: View {
         return "e.g. 1:30, 1:30:15 or 1.5"
     }
 
+    /// Typing a start and end time fills in the duration.
+    private func fillDurationFromTimes() {
+        guard entry?.isRunning != true,
+              let start = ClockTime.parse(startText, on: store.selectedDay),
+              let end = ClockTime.parse(endText, on: store.selectedDay), end > start else { return }
+        durationText = DurationText.format(end.timeIntervalSince(start))
+    }
+
+    /// Parses the optional From/To fields. Returns nil (and sets `error`) if they're invalid.
+    private func parsedTimes() -> ClockRange? {
+        let startInput = startText.trimmed, endInput = endText.trimmed
+        let start = ClockTime.parse(startInput, on: store.selectedDay)
+        let end = ClockTime.parse(endInput, on: store.selectedDay)
+        if (!startInput.isEmpty && start == nil) || (!endInput.isEmpty && end == nil) {
+            error = "Enter times of day like 9:00, 14:30 or 2:30pm."
+            return nil
+        }
+        if let start, let end, end <= start {
+            error = "The end time must be after the start time."
+            return nil
+        }
+        if start == nil, end != nil {
+            error = "Enter a start time too, or clear the end time."
+            return nil
+        }
+        return ClockRange(start: start, end: end)
+    }
+
     private func save() {
         guard let projectId else {
             error = "Choose a project."
             return
         }
         let text = durationText.trimmed
+        guard var times = parsedTimes() else { return }
+        let timesChanged = startText.trimmed != initialStart || endText.trimmed != initialEnd
 
         if let entry {
             var seconds: Double?
@@ -129,15 +185,26 @@ struct EntryForm: View {
                 }
                 seconds = parsed
             }
-            store.update(entry, projectId: projectId, taskId: taskId, notes: notes, seconds: seconds)
-        } else if startsTimer {
+            var newTimes: ClockRange?
+            if timesChanged {
+                if times.end == nil, let start = times.start, !entry.isRunning {
+                    times.end = start.addingTimeInterval(seconds ?? entry.seconds)
+                }
+                newTimes = times
+            } else if let seconds, let start = entry.startedAt, !entry.isRunning {
+                // Duration edited: keep the end time consistent with the start.
+                newTimes = ClockRange(start: start, end: start.addingTimeInterval(seconds))
+            }
+            store.update(entry, projectId: projectId, taskId: taskId, notes: notes, seconds: seconds, times: newTimes)
+        } else if startsTimer && times.start == nil {
             store.startTimer(projectId: projectId, taskId: taskId, notes: notes)
         } else {
             guard let seconds = DurationText.parse(text) else {
-                error = text.isEmpty ? "Enter the time spent, like 1:30." : "Enter time like 1:30, 1.5 or 90m."
+                error = text.isEmpty ? "Enter the time spent (or a start and end time), like 1:30." : "Enter time like 1:30, 1.5 or 90m."
                 return
             }
-            store.addEntry(projectId: projectId, taskId: taskId, notes: notes, seconds: seconds, on: store.selectedDay)
+            if let start = times.start, times.end == nil { times.end = start.addingTimeInterval(seconds) }
+            store.addEntry(projectId: projectId, taskId: taskId, notes: notes, seconds: seconds, on: store.selectedDay, times: times)
         }
         onDone()
     }

@@ -14,24 +14,44 @@ enum Snapshots {
     static func render(store: Store, to directory: URL) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let editId = store.entries.first?.id
+        func env<V: View>(_ view: V) -> AnyView {
+            AnyView(view.environment(store).environment(AppState.settings).environment(AppState.requests)
+                .environment(AppState.backups).environment(AppState.manage))
+        }
         let shots: [(String, AnyView)] = [
-            ("popover", AnyView(PopoverView().environment(store))),
-            ("popover-new", AnyView(PopoverView(initialMode: .new).environment(store))),
-            ("popover-edit", AnyView(PopoverView(initialMode: editId.map { .edit($0) } ?? .list).environment(store))),
-            ("manage", AnyView(ManageView().environment(store).frame(width: 620, height: 420))),
+            ("popover", env(PopoverView())),
+            ("popover-new", env(PopoverView(initialMode: .new))),
+            ("popover-edit", env(PopoverView(initialMode: editId.map { .edit($0) } ?? .list))),
         ]
         for (name, view) in shots {
             write(view, to: directory.appendingPathComponent("\(name).png"))
         }
-        write(AnyView(TimerTab().environment(store).padding().frame(width: 560)),
-              to: directory.appendingPathComponent("settings-timer.png"))
+        let previousSection = AppState.manage.section
+        for section in ManageSection.allCases {
+            AppState.manage.section = section
+            write(env(ManageView().frame(width: 820, height: 560)), to: directory.appendingPathComponent("manage-\(section.rawValue).png"))
+        }
+        AppState.manage.section = previousSection
+        write(env(ReportsView(period: .thisWeek).frame(width: 1000, height: 640)), to: directory.appendingPathComponent("reports.png"))
+        write(env(ProjectPicker(selection: .constant(store.entries.first?.projectId), startSearching: true).padding().frame(width: 320)),
+              to: directory.appendingPathComponent("project-picker.png"))
+        let summaryKey = "showTimeSummary"
+        let previousSummary = UserDefaults.standard.object(forKey: summaryKey)
+        UserDefaults.standard.set(true, forKey: summaryKey)
+        write(env(PopoverView()), to: directory.appendingPathComponent("popover-summary.png"))
+        UserDefaults.standard.set(previousSummary, forKey: summaryKey)
+        if let running = store.running {
+            let end = Date()
+            let event = IdleEvent(entryId: running.id, idleStart: end.addingTimeInterval(-25 * 60), idleEnd: end)
+            write(env(IdlePromptView(event: event) {}), to: directory.appendingPathComponent("idle-prompt.png"))
+        }
         if let entry = store.entries.first(where: { !$0.isRunning }), store.autoStopNotice == nil {
             store.autoStopNotice = AutoStopNotice(entryId: entry.id, reason: .sleep, stoppedAt: Date())
-            write(AnyView(PopoverView().environment(store)), to: directory.appendingPathComponent("popover-autostop.png"))
+            write(env(PopoverView()), to: directory.appendingPathComponent("popover-autostop.png"))
             store.autoStopNotice = nil
         }
         for (name, appearance) in [("menubar-light", NSAppearance.Name.aqua), ("menubar-dark", .darkAqua)] {
-            let label = AnyView(MenuBarLabel(store: store).padding(.horizontal, 8).frame(height: 24))
+            let label = AnyView(MenuBarLabel(store: store, settings: AppState.settings).padding(.horizontal, 8).frame(height: 24))
             write(label, to: directory.appendingPathComponent("\(name).png"), appearance: NSAppearance(named: appearance))
         }
     }
@@ -66,6 +86,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             systemEvents = SystemEventMonitor { store.handle($0) }
             store.handle(.launched)
             LaunchAtLogin.shared.applyDefaultOnFirstLaunch()
+            AppController.shared.start()
+            AppState.backups.start()
         }
     }
 

@@ -13,6 +13,7 @@ final class Store {
     private(set) var running: TimeEntry?
     private(set) var now: Date
     private(set) var lastUsedProjectId: Int64?
+    private(set) var favorites: [Favorite] = []
     var lastError: String?
     /// Why the timer last stopped by itself; cleared when a timer starts or on dismiss.
     var autoStopNotice: AutoStopNotice?
@@ -35,12 +36,15 @@ final class Store {
     let databasePath: String
     @ObservationIgnored private let db: Database
     @ObservationIgnored private let clock: () -> Date
-    @ObservationIgnored private let calendar: Calendar
+    @ObservationIgnored let calendar: Calendar
     @ObservationIgnored private var ticker: Timer?
     @ObservationIgnored private var lastSeenToday: Date
     @ObservationIgnored private let defaults: UserDefaults?
     @ObservationIgnored private var lastHeartbeat: Date = .distantPast
-    private var weekStoredSeconds: Double = 0
+    private var weekStoredByDay: [String: Double] = [:]
+    private var summaryStored = TimeSummary()
+    /// Entries per project over the last 90 days, for "most used first" in the picker.
+    private var projectUsage: [Int64: Int] = [:]
     private var projectsById: [Int64: Project] = [:]
     private var clientsById: [Int64: Client] = [:]
     private var tasksById: [Int64: TaskItem] = [:]
@@ -87,12 +91,64 @@ final class Store {
 
     var dayTotal: Double { entries.reduce(0) { $0 + $1.total(at: now) } }
 
-    var weekTotal: Double {
-        var total = weekStoredSeconds
-        if let running, let start = running.timerStartedAt, weekKeys.contains(running.spentDate) {
-            total += max(0, now.timeIntervalSince(start))
+    var weekTotal: Double { weekDays.reduce(0) { $0 + $1.total } }
+
+    /// The seven days of the selected day's week, with live totals.
+    var weekDays: [DayTotal] {
+        weekDates.map { date in
+            let key = DayKey.string(date, calendar: calendar)
+            return DayTotal(date: date, key: key, total: (weekStoredByDay[key] ?? 0) + liveSeconds(onKeysFrom: key, to: key))
         }
-        return total
+    }
+
+    /// Totals for today, yesterday, this week and this month (always relative to today).
+    var summary: TimeSummary {
+        let ranges = summaryRanges
+        var result = summaryStored
+        result.today += liveSeconds(onKeysFrom: ranges[0].0, to: ranges[0].1)
+        result.yesterday += liveSeconds(onKeysFrom: ranges[1].0, to: ranges[1].1)
+        result.week += liveSeconds(onKeysFrom: ranges[2].0, to: ranges[2].1)
+        result.month += liveSeconds(onKeysFrom: ranges[3].0, to: ranges[3].1)
+        return result
+    }
+
+    /// Running time not yet stored in `seconds`, if the running entry's day is in the range.
+    private func liveSeconds(onKeysFrom first: String, to last: String) -> Double {
+        guard let running, let start = running.timerStartedAt,
+              running.spentDate >= first, running.spentDate <= last else { return 0 }
+        return max(0, now.timeIntervalSince(start))
+    }
+
+    /// Favorites whose project is still active.
+    var visibleFavorites: [Favorite] {
+        favorites.filter { project($0.projectId)?.archived == false }
+    }
+
+    func isFavorite(projectId: Int64, taskId: Int64?) -> Bool {
+        favorites.contains { $0.projectId == projectId && $0.taskId == taskId }
+    }
+
+    /// Most-used active projects (last 90 days), for the top of the project picker.
+    func frequentProjects(limit: Int = 5) -> [Project] {
+        Array(activeProjects.filter { (projectUsage[$0.id] ?? 0) > 0 }.sorted(by: byUsage).prefix(limit))
+    }
+
+    /// Projects whose name or client matches `query`, most used first.
+    func searchProjects(_ query: String, including extraId: Int64? = nil) -> [Project] {
+        let query = query.trimmed
+        let visible = projects.filter { !$0.archived || $0.id == extraId }
+        guard !query.isEmpty else { return visible.sorted(by: byUsage) }
+        return visible.filter { project in
+            project.name.localizedCaseInsensitiveContains(query)
+                || (client(project.clientId)?.name.localizedCaseInsensitiveContains(query) ?? false)
+        }
+        .sorted(by: byUsage)
+    }
+
+    private func byUsage(_ a: Project, _ b: Project) -> Bool {
+        let ua = projectUsage[a.id] ?? 0, ub = projectUsage[b.id] ?? 0
+        if ua != ub { return ua > ub }
+        return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
     }
 
     func project(_ id: Int64?) -> Project? { id.flatMap { projectsById[$0] } }
@@ -147,11 +203,11 @@ final class Store {
                 try stopRunningTimers(at: now)
                 try db.run(
                     """
-                    INSERT INTO time_entries (project_id, task_id, notes, spent_date, seconds, timer_started_at, timer_alive_at, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)
+                    INSERT INTO time_entries (project_id, task_id, notes, spent_date, seconds, timer_started_at, timer_alive_at, started_at, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
                     """,
                     [.int(projectId), .optional(taskId), .text(notes.trimmed), .text(DayKey.string(today, calendar: calendar)),
-                     .double(now), .double(now), .double(now), .double(now)]
+                     .double(now), .double(now), .double(now), .double(now), .double(now)]
                 )
             }
             autoStopNotice = nil
@@ -159,16 +215,18 @@ final class Store {
         }
     }
 
-    func addEntry(projectId: Int64, taskId: Int64?, notes: String, seconds: Double, on day: Date) {
+    func addEntry(projectId: Int64, taskId: Int64?, notes: String, seconds: Double, on day: Date,
+                  times: ClockRange = ClockRange()) {
         perform {
             let now = clock().timeIntervalSince1970
             try db.run(
                 """
-                INSERT INTO time_entries (project_id, task_id, notes, spent_date, seconds, timer_started_at, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
+                INSERT INTO time_entries (project_id, task_id, notes, spent_date, seconds, timer_started_at, started_at, ended_at, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
                 """,
                 [.int(projectId), .optional(taskId), .text(notes.trimmed), .text(DayKey.string(day, calendar: calendar)),
-                 .double(seconds), .double(now), .double(now)]
+                 .double(seconds), .optional(times.start?.timeIntervalSince1970), .optional(times.end?.timeIntervalSince1970),
+                 .double(now), .double(now)]
             )
         }
     }
@@ -185,8 +243,12 @@ final class Store {
             try db.transaction {
                 try stopRunningTimers(at: now)
                 try db.run(
-                    "UPDATE time_entries SET timer_started_at = ?, timer_alive_at = ?, updated_at = ? WHERE id = ?",
-                    [.double(now), .double(now), .double(now), .int(entry.id)]
+                    """
+                    UPDATE time_entries
+                    SET timer_started_at = ?, timer_alive_at = ?, started_at = COALESCE(started_at, ?), ended_at = NULL, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    [.double(now), .double(now), .double(now), .double(now), .int(entry.id)]
                 )
             }
             autoStopNotice = nil
@@ -199,10 +261,11 @@ final class Store {
             try db.run(
                 """
                 UPDATE time_entries
-                SET seconds = seconds + MAX(0, ? - timer_started_at), timer_started_at = NULL, timer_alive_at = NULL, updated_at = ?
+                SET seconds = seconds + MAX(0, ? - timer_started_at), timer_started_at = NULL, timer_alive_at = NULL,
+                    ended_at = ?, updated_at = ?
                 WHERE id = ? AND timer_started_at IS NOT NULL
                 """,
-                [.double(now), .double(now), .int(entry.id)]
+                [.double(now), .double(now), .double(now), .int(entry.id)]
             )
         }
     }
@@ -213,7 +276,9 @@ final class Store {
 
     /// `seconds == nil` leaves the tracked time untouched. Setting the time on a
     /// running entry keeps the timer going from the new value.
-    func update(_ entry: TimeEntry, projectId: Int64, taskId: Int64?, notes: String, seconds: Double?) {
+    /// `times` replaces the wall-clock start/end when given (the end is ignored while running).
+    func update(_ entry: TimeEntry, projectId: Int64, taskId: Int64?, notes: String, seconds: Double?,
+                times: ClockRange? = nil) {
         perform {
             let now = clock().timeIntervalSince1970
             try db.run(
@@ -230,6 +295,16 @@ final class Store {
                     [.double(seconds), .double(now), .int(entry.id)]
                 )
             }
+            if let times {
+                try db.run(
+                    """
+                    UPDATE time_entries
+                    SET started_at = ?, ended_at = CASE WHEN timer_started_at IS NULL THEN ? ELSE NULL END
+                    WHERE id = ?
+                    """,
+                    [.optional(times.start?.timeIntervalSince1970), .optional(times.end?.timeIntervalSince1970), .int(entry.id)]
+                )
+            }
         }
     }
 
@@ -237,15 +312,74 @@ final class Store {
         perform { try db.run("DELETE FROM time_entries WHERE id = ?", [.int(entry.id)]) }
     }
 
+    func entry(id: Int64) -> TimeEntry? {
+        if running?.id == id { return running }
+        if let entry = entries.first(where: { $0.id == id }) { return entry }
+        return try? db.query(Self.entrySelect + " WHERE id = ?", [.int(id)], Self.entry).first
+    }
+
+    /// Global shortcut: stop the running timer, or restart the most recently used entry.
+    func toggleLastTimer() {
+        if let running {
+            stop(running)
+        } else if let last = try? db.query(Self.entrySelect + " ORDER BY updated_at DESC, id DESC LIMIT 1", [], Self.entry).first {
+            resume(last)
+        }
+    }
+
+    // MARK: - Idle time
+
+    /// Takes the idle stretch out of the running entry. `stop: true` stops the timer at the
+    /// moment idle time began; otherwise the timer keeps going without the idle time.
+    /// Does nothing (returns false) if that timer was stopped or restarted in the meantime.
+    @discardableResult
+    func removeIdleTime(_ event: IdleEvent, stop: Bool) -> Bool {
+        var changed = false
+        perform {
+            let now = clock().timeIntervalSince1970
+            let idleStart = event.idleStart.timeIntervalSince1970
+            if stop {
+                try db.run(
+                    """
+                    UPDATE time_entries
+                    SET seconds = seconds + MAX(0, ? - timer_started_at), timer_started_at = NULL, timer_alive_at = NULL,
+                        ended_at = ?, updated_at = ?
+                    WHERE id = ? AND timer_started_at IS NOT NULL AND timer_started_at <= ?
+                    """,
+                    [.double(idleStart), .double(idleStart), .double(now), .int(event.entryId), .double(idleStart)]
+                )
+            } else {
+                try db.run(
+                    """
+                    UPDATE time_entries SET timer_started_at = timer_started_at + ?, updated_at = ?
+                    WHERE id = ? AND timer_started_at IS NOT NULL AND timer_started_at <= ?
+                    """,
+                    [.double(event.duration), .double(now), .int(event.entryId), .double(idleStart)]
+                )
+            }
+            changed = db.changes > 0
+        }
+        return changed
+    }
+
+    /// Harvest's "Add idle time as a new entry": the running timer keeps going without the
+    /// idle stretch, which becomes a stopped entry of its own on the day it started.
+    func moveIdleTimeToNewEntry(_ event: IdleEvent, projectId: Int64, taskId: Int64?, notes: String) {
+        guard removeIdleTime(event, stop: false) else { return }
+        addEntry(projectId: projectId, taskId: taskId, notes: notes, seconds: event.duration,
+                 on: calendar.startOfDay(for: event.idleStart), times: ClockRange(start: event.idleStart, end: event.idleEnd))
+    }
+
     /// Stops every running timer, counting time up to `time` (never below zero).
     private func stopRunningTimers(at time: Double) throws {
         try db.run(
             """
             UPDATE time_entries
-            SET seconds = seconds + MAX(0, ? - timer_started_at), timer_started_at = NULL, timer_alive_at = NULL, updated_at = ?
+            SET seconds = seconds + MAX(0, ? - timer_started_at), timer_started_at = NULL, timer_alive_at = NULL,
+                ended_at = MAX(?, timer_started_at), updated_at = ?
             WHERE timer_started_at IS NOT NULL
             """,
-            [.double(time), .double(clock().timeIntervalSince1970)]
+            [.double(time), .double(time), .double(clock().timeIntervalSince1970)]
         )
     }
 
@@ -345,8 +479,9 @@ final class Store {
         guard !name.isEmpty else { return }
         perform {
             try db.run(
-                "UPDATE projects SET client_id = ?, name = ?, color = ?, archived = ? WHERE id = ?",
-                [.optional(project.clientId), .text(name), .text(project.colorHex), .int(project.archived ? 1 : 0), .int(project.id)]
+                "UPDATE projects SET client_id = ?, name = ?, color = ?, archived = ?, billable = ?, hourly_rate = ? WHERE id = ?",
+                [.optional(project.clientId), .text(name), .text(project.colorHex), .int(project.archived ? 1 : 0),
+                 .int(project.billable ? 1 : 0), .optional(project.hourlyRate), .int(project.id)]
             )
         }
     }
@@ -361,8 +496,8 @@ final class Store {
         let name = task.name.trimmed
         guard !name.isEmpty else { return }
         perform {
-            try db.run("UPDATE tasks SET name = ?, archived = ? WHERE id = ?",
-                       [.text(name), .int(task.archived ? 1 : 0), .int(task.id)])
+            try db.run("UPDATE tasks SET name = ?, archived = ?, billable = ?, hourly_rate = ? WHERE id = ?",
+                       [.text(name), .int(task.archived ? 1 : 0), .int(task.billable ? 1 : 0), .optional(task.hourlyRate), .int(task.id)])
         }
     }
 
@@ -379,6 +514,70 @@ final class Store {
             try db.run("UPDATE clients SET name = ?, archived = ? WHERE id = ?",
                        [.text(name), .int(client.archived ? 1 : 0), .int(client.id)])
         }
+    }
+
+    // MARK: - Favorites
+
+    func addFavorite(projectId: Int64, taskId: Int64?) {
+        guard !isFavorite(projectId: projectId, taskId: taskId) else { return }
+        perform {
+            try db.run("INSERT INTO favorites (project_id, task_id, sort_order) VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM favorites))",
+                       [.int(projectId), .optional(taskId)])
+        }
+    }
+
+    func removeFavorite(projectId: Int64, taskId: Int64?) {
+        perform { try db.run("DELETE FROM favorites WHERE project_id = ? AND task_id IS ?", [.int(projectId), .optional(taskId)]) }
+    }
+
+    func toggleFavorite(projectId: Int64, taskId: Int64?) {
+        if isFavorite(projectId: projectId, taskId: taskId) {
+            removeFavorite(projectId: projectId, taskId: taskId)
+        } else {
+            addFavorite(projectId: projectId, taskId: taskId)
+        }
+    }
+
+    func moveFavorites(from source: IndexSet, to destination: Int) {
+        var ordered = favorites
+        ordered.move(fromOffsets: source, toOffset: destination)
+        perform {
+            try db.transaction {
+                for (index, favorite) in ordered.enumerated() {
+                    try db.run("UPDATE favorites SET sort_order = ? WHERE id = ?", [.int(Int64(index)), .int(favorite.id)])
+                }
+            }
+        }
+    }
+
+    func start(_ favorite: Favorite) {
+        startTimer(projectId: favorite.projectId, taskId: favorite.taskId, notes: "")
+    }
+
+    // MARK: - Reports and backups
+
+    /// Entries whose day is between `start` and `end` (inclusive), oldest first.
+    func entries(from start: Date, to end: Date) -> [TimeEntry] {
+        do {
+            return try db.query(Self.entrySelect + " WHERE spent_date BETWEEN ? AND ? ORDER BY spent_date, COALESCE(started_at, created_at), id",
+                                [.text(DayKey.string(start, calendar: calendar)), .text(DayKey.string(end, calendar: calendar))], Self.entry)
+        } catch {
+            lastError = error.localizedDescription
+            return []
+        }
+    }
+
+    /// The first day with any tracked time, for "All time" reports.
+    var firstTrackedDay: Date? {
+        guard let key = try? db.query("SELECT MIN(spent_date) FROM time_entries") { $0.optionalString(0) }.first ?? nil else { return nil }
+        let parts = key.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    }
+
+    /// Writes a consistent copy of the database (safe while Cosecha is using it).
+    func backup(to url: URL) throws {
+        try db.run("VACUUM INTO ?", [.text(url.path)])
     }
 
     // MARK: - Loading
@@ -398,17 +597,32 @@ final class Store {
             clients = try db.query("SELECT id, name, archived FROM clients ORDER BY name COLLATE NOCASE") {
                 Client(id: $0.int(0), name: $0.string(1), archived: $0.bool(2))
             }
-            projects = try db.query("SELECT id, client_id, name, color, archived FROM projects ORDER BY name COLLATE NOCASE") {
-                Project(id: $0.int(0), clientId: $0.optionalInt(1), name: $0.string(2), colorHex: $0.string(3), archived: $0.bool(4))
+            projects = try db.query("SELECT id, client_id, name, color, archived, billable, hourly_rate FROM projects ORDER BY name COLLATE NOCASE") {
+                Project(id: $0.int(0), clientId: $0.optionalInt(1), name: $0.string(2), colorHex: $0.string(3), archived: $0.bool(4),
+                        billable: $0.bool(5), hourlyRate: $0.optionalDouble(6))
             }
-            tasks = try db.query("SELECT id, name, archived FROM tasks ORDER BY name COLLATE NOCASE") {
-                TaskItem(id: $0.int(0), name: $0.string(1), archived: $0.bool(2))
+            tasks = try db.query("SELECT id, name, archived, billable, hourly_rate FROM tasks ORDER BY name COLLATE NOCASE") {
+                TaskItem(id: $0.int(0), name: $0.string(1), archived: $0.bool(2), billable: $0.bool(3), hourlyRate: $0.optionalDouble(4))
             }
             clientsById = Dictionary(uniqueKeysWithValues: clients.map { ($0.id, $0) })
             projectsById = Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0) })
             tasksById = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) })
             running = try db.query(Self.entrySelect + " WHERE timer_started_at IS NOT NULL ORDER BY timer_started_at DESC LIMIT 1", [], Self.entry).first
             lastUsedProjectId = try db.query("SELECT project_id FROM time_entries ORDER BY updated_at DESC LIMIT 1") { $0.int(0) }.first
+            favorites = try db.query("SELECT id, project_id, task_id FROM favorites ORDER BY sort_order, id") {
+                Favorite(id: $0.int(0), projectId: $0.int(1), taskId: $0.optionalInt(2))
+            }
+            let usageSince = calendar.date(byAdding: .day, value: -90, to: today) ?? today
+            projectUsage = Dictionary(uniqueKeysWithValues: try db.query(
+                "SELECT project_id, COUNT(*) FROM time_entries WHERE spent_date >= ? GROUP BY project_id",
+                [.text(DayKey.string(usageSince, calendar: calendar))]
+            ) { ($0.int(0), Int($0.int(1))) })
+            let ranges = summaryRanges
+            let sums = try ranges.map { range in
+                try db.query("SELECT COALESCE(SUM(seconds), 0) FROM time_entries WHERE spent_date BETWEEN ? AND ?",
+                             [.text(range.0), .text(range.1)]) { $0.double(0) }.first ?? 0
+            }
+            summaryStored = TimeSummary(today: sums[0], yesterday: sums[1], week: sums[2], month: sums[3])
         } catch {
             lastError = error.localizedDescription
         }
@@ -421,19 +635,41 @@ final class Store {
         do {
             entries = try db.query(Self.entrySelect + " WHERE spent_date = ? ORDER BY created_at, id",
                                    [.text(DayKey.string(selectedDay, calendar: calendar))], Self.entry)
-            let keys = weekKeys.sorted()
-            weekStoredSeconds = try db.query(
-                "SELECT COALESCE(SUM(seconds), 0) FROM time_entries WHERE spent_date BETWEEN ? AND ?",
+            let keys = weekDates.map { DayKey.string($0, calendar: calendar) }
+            weekStoredByDay = Dictionary(uniqueKeysWithValues: try db.query(
+                "SELECT spent_date, SUM(seconds) FROM time_entries WHERE spent_date BETWEEN ? AND ? GROUP BY spent_date",
                 [.text(keys.first ?? ""), .text(keys.last ?? "")]
-            ) { $0.double(0) }.first ?? 0
+            ) { ($0.string(0), $0.double(1)) })
         } catch {
             lastError = error.localizedDescription
         }
     }
 
-    private var weekKeys: Set<String> {
-        guard let start = calendar.dateInterval(of: .weekOfYear, for: selectedDay)?.start else { return [] }
-        return Set((0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: start) }.map { DayKey.string($0, calendar: calendar) })
+    /// First and last day of the selected day's week.
+    var selectedWeek: (start: Date, end: Date) {
+        let dates = weekDates
+        return (dates.first ?? selectedDay, dates.last ?? selectedDay)
+    }
+
+    private var weekDates: [Date] {
+        guard let start = calendar.dateInterval(of: .weekOfYear, for: selectedDay)?.start else { return [selectedDay] }
+        return (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: start) }
+    }
+
+    /// Day-key ranges for today, yesterday, this week and this month.
+    private var summaryRanges: [(String, String)] {
+        let today = self.today
+        func key(_ date: Date?) -> String { DayKey.string(date ?? today, calendar: calendar) }
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: today)
+        let week = calendar.dateInterval(of: .weekOfYear, for: today)
+        let month = calendar.dateInterval(of: .month, for: today)
+        func last(_ interval: DateInterval?) -> Date? { interval.map { $0.end.addingTimeInterval(-1) } }
+        return [
+            (key(today), key(today)),
+            (key(yesterday), key(yesterday)),
+            (key(week?.start), key(last(week))),
+            (key(month?.start), key(last(month))),
+        ]
     }
 
     private func updateTicker() {
@@ -451,7 +687,7 @@ final class Store {
     }
 
     private static let entrySelect =
-        "SELECT id, project_id, task_id, notes, spent_date, seconds, timer_started_at FROM time_entries"
+        "SELECT id, project_id, task_id, notes, spent_date, seconds, timer_started_at, started_at, ended_at FROM time_entries"
 
     private static func entry(_ row: Row) -> TimeEntry {
         TimeEntry(
@@ -461,7 +697,9 @@ final class Store {
             notes: row.string(3),
             spentDate: row.string(4),
             seconds: row.double(5),
-            timerStartedAt: row.optionalDouble(6).map { Date(timeIntervalSince1970: $0) }
+            timerStartedAt: row.optionalDouble(6).map { Date(timeIntervalSince1970: $0) },
+            startedAt: row.optionalDouble(7).map { Date(timeIntervalSince1970: $0) },
+            endedAt: row.optionalDouble(8).map { Date(timeIntervalSince1970: $0) }
         )
     }
 }

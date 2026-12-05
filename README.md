@@ -7,25 +7,37 @@ everything lives in a SQLite file on your Mac.
 
 ## Milestone 1: menu bar tracker
 
-- Menu bar icon; shows the running timer (`H:MM`) while tracking
+- Menu bar icon; shows today's total (`H:MM:SS`) and its billable amount, ticking while a timer runs
 - Track time against multiple projects, each with an optional **task** and optional **notes**
 - One timer runs at a time (like Harvest): starting another stops the current one
 - Start/stop/resume from the list; restarting an entry from a past day starts a new one today
 - Add time manually (`1:30`, `1.5`, `90m`, `2h`) on any day; edit or delete entries
 - Day navigation (⌘← / ⌘→, ⌘T for today), day and week totals
-- **Manage…** window for projects (color, client, archive), tasks and clients
+- **Manage…** window (⌘,) with a sidebar: projects (color, client, archive), tasks, clients, favorites and billing, then General, Shortcuts and Data & Backups settings (⌘1–⌘8 jump between pages)
 - Timers survive relaunching when auto-stop on quit is off (start time is stored, not counted in memory)
+
+## Since then
+
+See [docs/roadmap.md](docs/roadmap.md) for details. In short:
+
+- **Milestone 2, never lose time**: idle detection with Harvest's four choices, global shortcuts
+  (⌃⌥⌘T show/hide, ⌃⌥⌘S stop or restart the last entry, ⌃⌥⌘N new entry), delete confirmation
+- **Milestone 3, faster entry**: week bar with daily totals, favorites (one-click timers),
+  searchable project picker with most-used first, optional start/end times, time summary
+- **Milestone 4, reports**: Reports window (⌘R from the popover) with ranges, filters, grouping,
+  billable hours and amounts; billable flags and hourly rates (Manage › Billing); CSV export;
+  automatic daily backups (Manage › Data & Backups)
 
 ## Open at login
 
 Cosecha adds itself to macOS Login Items the first time it runs as an app, so it is back in the
-menu bar after a restart. Turn it off in Manage… → **Timer** → *Open Cosecha when I log in*
+menu bar after a restart. Turn it off in Manage… → **General** → *Open Cosecha when I log in*
 (it also appears in System Settings → General → Login Items). It uses `SMAppService.mainApp`,
 which points at the app's current location, so run it from `/Applications`, not `build/`.
 
 ## Auto-stop
 
-Like Clockify's Mac app, the timer can stop by itself (Manage… → **Timer**). Time is cut at the
+Like Clockify's Mac app, the timer can stop by itself (Manage… → **General**). Time is cut at the
 moment of the event, and the popover says why the timer stopped, with a Resume link.
 
 | Setting | Default | Notes |
@@ -54,12 +66,16 @@ pkill -x Cosecha; rm -rf /Applications/Cosecha.app && ditto build/Cosecha.app /A
 ## Data
 
 `~/Library/Application Support/Cosecha/cosecha.sqlite` (override with `COSECHA_DB=/path/to.sqlite`).
-Schema lives in `Sources/Cosecha/Database.swift`: `clients`, `projects`, `tasks`, `time_entries`.
+Schema lives in `Sources/Cosecha/Database.swift` (append-only migrations, `PRAGMA user_version`):
+`clients`, `projects` (with `billable`, `hourly_rate`), `tasks` (same), `time_entries` and `favorites`.
 `time_entries.seconds` is the accumulated time; `timer_started_at` is set while running and
-`timer_alive_at` is its heartbeat.
+`timer_alive_at` is its heartbeat; `started_at`/`ended_at` are the optional wall-clock times.
+
+Backups are made with `VACUUM INTO`, so they are consistent even while Cosecha is running.
+To restore one, quit Cosecha and put it in place of `cosecha.sqlite`.
 
 Dev aid: `COSECHA_DB=/tmp/demo.sqlite build/Cosecha.app/Contents/MacOS/Cosecha --snapshot /tmp/shots`
-renders the popover and Manage window to PNGs.
+renders the popover, every Manage page, project picker, idle prompt and Reports window to PNGs.
 
 ## Reference
 
@@ -67,8 +83,4 @@ The data model mirrors what REA (`npx rea-agents`) found in Harvest's own Mac ap
 a Core Data model with `HProject`, `HTask`, `HClient` and `HDayEntry` (`spentAt`, `hours`,
 `notes`, `timerStartedAt`), a single running timer, idle-time correction, and a global shortcut.
 
-## Next milestones (ideas)
-
-- Idle detection ("you were away 25 min, discard?"), global start/stop shortcut
-- Reports: week/month views, per-project/client totals, CSV export
-- Billable flags and rates per project/task, budgets
+See [docs/roadmap.md](docs/roadmap.md) for what each milestone added.
