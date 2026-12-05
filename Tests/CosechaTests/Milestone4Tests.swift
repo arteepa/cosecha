@@ -115,15 +115,9 @@ import Testing
         clock.advance(minutes: 30)
         store.heartbeat()
         #expect(store.weekAmount(defaultRate: 50) == 440.0) // + 0.5h × 100, running time included
-        #expect(store.todayAmount(defaultRate: 50) == 200.0) // the menu bar's amount, running time included
+        #expect(store.dayAmount(defaultRate: 50) == 200.0) // the popover header's amount, running time included
         store.selectedDay = calendar.date(byAdding: .day, value: -7, to: store.today)!
         #expect(store.weekAmount(defaultRate: 50) == 0.0)
-    }
-
-    @MainActor @Test func menuBarText() {
-        let money = MoneyText.format(450.4, currency: "USD", wholeUnits: true) // "$450" or "US$450", by locale
-        #expect(MenuBarLabel.text(seconds: 8106, amount: 450.4, currency: "USD") == "2:15:06 · \(money)")
-        #expect(MenuBarLabel.text(seconds: 8106, amount: 0, currency: "USD") == "2:15:06")
     }
 
     @Test func periodsCoverTheRightDays() {

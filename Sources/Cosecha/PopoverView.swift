@@ -201,6 +201,7 @@ struct AutoStopBanner: View {
 
 struct DayHeader: View {
     @Environment(Store.self) private var store
+    @Environment(AppSettings.self) private var settings
 
     var body: some View {
         HStack(spacing: 6) {
@@ -222,9 +223,18 @@ struct DayHeader: View {
             }
             .padding(.leading, 4)
             Spacer()
-            Text(DurationText.format(store.dayTotal))
-                .font(.title2.monospacedDigit())
-                .fontWeight(.semibold)
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(DurationText.format(store.dayTotal))
+                    .font(.title2.monospacedDigit())
+                    .fontWeight(.semibold)
+                let amount = store.dayAmount(defaultRate: settings.defaultHourlyRate)
+                if amount > 0 {
+                    Text(MoneyText.format(amount, currency: settings.currencyCode, wholeUnits: true))
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .help(MoneyText.format(amount, currency: settings.currencyCode) + " billable on this day")
+                }
+            }
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 12)

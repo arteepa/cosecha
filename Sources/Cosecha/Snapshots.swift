@@ -51,7 +51,7 @@ enum Snapshots {
             store.autoStopNotice = nil
         }
         for (name, appearance) in [("menubar-light", NSAppearance.Name.aqua), ("menubar-dark", .darkAqua)] {
-            let label = AnyView(MenuBarLabel(store: store, settings: AppState.settings).padding(.horizontal, 8).frame(height: 24))
+            let label = AnyView(MenuBarLabel(store: store).padding(.horizontal, 8).frame(height: 24))
             write(label, to: directory.appendingPathComponent("\(name).png"), appearance: NSAppearance(named: appearance))
         }
     }

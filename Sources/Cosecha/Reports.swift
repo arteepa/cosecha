@@ -175,9 +175,9 @@ extension Store {
         return report(from: week.start, to: week.end, defaultRate: defaultRate).amount
     }
 
-    /// Billable amount, including running time, for today.
-    func todayAmount(defaultRate: Double?) -> Double {
-        report(from: today, to: today, defaultRate: defaultRate).amount
+    /// Billable amount, including running time, for the selected day.
+    func dayAmount(defaultRate: Double?) -> Double {
+        report(from: selectedDay, to: selectedDay, defaultRate: defaultRate).amount
     }
 
     /// Billable amounts for today, yesterday, this week and this month, like `summary`.

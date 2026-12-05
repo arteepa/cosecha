@@ -14,7 +14,7 @@ struct CosechaApp: App {
                 .environment(AppState.requests)
                 .environment(AppState.manage)
         } label: {
-            MenuBarLabel(store: store, settings: AppState.settings)
+            MenuBarLabel(store: store)
         }
         .menuBarExtraStyle(.window)
 
@@ -50,32 +50,22 @@ enum AppState {
 
 struct MenuBarLabel: View {
     let store: Store
-    let settings: AppSettings
 
     var body: some View {
         let seconds = store.summary.today
-        let amount = store.todayAmount(defaultRate: settings.defaultHourlyRate)
-        if store.running == nil && seconds < 1 && amount <= 0 {
+        if store.running == nil && seconds < 1 {
             Image(systemName: "clock")
         } else {
             // The status bar draws label Text in its own proportional font and ignores
             // .monospacedDigit(), so the item jittered every second. Drawing the icon and
-            // the text into one image with tabular digits keeps its width fixed.
-            // The text is everything tracked today (running timer included) and what it bills.
-            Image(nsImage: MenuBarIcon.image(running: store.running != nil, text: Self.text(
-                seconds: seconds, amount: amount, currency: settings.currencyCode)))
+            // the clock into one image with tabular digits keeps its width fixed.
+            // The clock is everything tracked today, running timer included.
+            Image(nsImage: MenuBarIcon.image(running: store.running != nil, text: DurationText.format(seconds)))
         }
-    }
-
-    /// "2:15:06 · $450", or just the time when nothing billable has a rate.
-    static func text(seconds: Double, amount: Double, currency: String) -> String {
-        let time = DurationText.format(seconds)
-        guard amount > 0 else { return time }
-        return "\(time) · \(MoneyText.format(amount, currency: currency, wholeUnits: true))"
     }
 }
 
-/// Menu bar glyph followed by today's totals. While a timer runs the glyph is the timer
+/// Menu bar glyph followed by today's total. While a timer runs the glyph is the timer
 /// symbol with a green "live" dot in its corner; otherwise it is a plain clock. Menu bar
 /// labels are drawn as monochrome templates, so the color only survives in a non-template
 /// image; the glyph and text are drawn in black or white to match the menu bar's
@@ -87,7 +77,7 @@ enum MenuBarIcon {
     static let spacing: CGFloat = 4
     static let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .regular)
 
-    /// The glyph followed by `text` ("1:02:03 · $120"). Digits are tabular, so the image
+    /// The glyph followed by `text` ("1:02:03"). Digits are tabular, so the image
     /// width only changes when the number of characters does (e.g. 9:59:59 → 10:00:00).
     static func image(running: Bool, text clock: String) -> NSImage {
         let textWidth = ceil((clock as NSString).size(withAttributes: [.font: font]).width)

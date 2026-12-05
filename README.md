@@ -7,7 +7,7 @@ everything lives in a SQLite file on your Mac.
 
 ## Milestone 1: menu bar tracker
 
-- Menu bar icon; shows today's total (`H:MM:SS`) and its billable amount, ticking while a timer runs
+- Menu bar icon; shows today's total (`H:MM:SS`), ticking while a timer runs; the popover header adds the day's billable amount
 - Track time against multiple projects, each with an optional **task** and optional **notes**
 - One timer runs at a time (like Harvest): starting another stops the current one
 - Start/stop/resume from the list; restarting an entry from a past day starts a new one today
