@@ -406,16 +406,8 @@ struct TopAnchoredWindow: NSViewRepresentable {
             guard let window, window.isVisible, contentHeight > 0 else { return }
             let frame = window.frame
             let height = window.frameRect(forContentRect: NSRect(origin: .zero, size: NSSize(width: frame.width, height: contentHeight))).height
-            DebugLog.log("fit content \(contentHeight) window \(frame) -> height \(height)") // DEBUGLOG
             guard abs(frame.height - height) > 0.5 else { return }
             window.setFrame(NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height), display: true)
         }
     }
-}
-
-// DEBUGLOG — temporary
-import os
-enum DebugLog {
-    static let logger = Logger(subsystem: "local.cosecha.debug", category: "window")
-    static func log(_ message: String) { logger.notice("\(message, privacy: .public)") }
 }
