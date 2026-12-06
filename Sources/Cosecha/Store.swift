@@ -186,12 +186,25 @@ final class Store {
 
     /// Called when the popover opens: follow the calendar across midnight and refresh.
     func popoverOpened() {
-        let today = self.today
-        if today != lastSeenToday {
-            if selectedDay == lastSeenToday { selectedDay = today }
-            lastSeenToday = today
-        }
+        followCalendar()
         reloadAll()
+    }
+
+    /// If the date changed since we last looked, move the selection along with it
+    /// (when it was on the old today) and recompute the totals, so the menu bar stops
+    /// showing yesterday's hours without waiting for the popover to open.
+    func followCalendarIfDayChanged() {
+        now = clock()
+        if followCalendar() { reloadAll() }
+    }
+
+    @discardableResult
+    private func followCalendar() -> Bool {
+        let today = self.today
+        guard today != lastSeenToday else { return false }
+        if selectedDay == lastSeenToday { selectedDay = today }
+        lastSeenToday = today
+        return true
     }
 
     // MARK: - Timers and entries
@@ -393,7 +406,9 @@ final class Store {
             if settings.onQuit { stopTimerLeftByUnexpectedQuit() }
         case .didWake:
             applyScheduledStop()
-            now = clock()
+            followCalendarIfDayChanged()
+        case .dayChanged:
+            followCalendarIfDayChanged()
         case .willSleep:
             if settings.onSleep { autoStop(at: clock(), reason: .sleep) }
         case .screenLocked:

@@ -22,6 +22,28 @@ import Testing
         return calendar.date(bySettingHour: hour, minute: minute, second: 0, of: base)!
     }
 
+    @Test func dayChangeClearsYesterdaysHoursWithoutOpeningThePopover() {
+        store.addEntry(projectId: project, taskId: nil, notes: "", seconds: 3600, on: at(hour: 0))
+        #expect(store.summary.today == 3600)
+
+        clock.advance(minutes: 15 * 60)  // 01:00 the next day
+        store.handle(.dayChanged)
+
+        #expect(store.selectedDay == at(hour: 0, dayOffset: 1))
+        #expect(store.summary.today == 0)
+        #expect(store.summary.yesterday == 3600)
+        #expect(store.entries.isEmpty)
+    }
+
+    @Test func wakingOnANewDayClearsYesterdaysHours() {
+        store.addEntry(projectId: project, taskId: nil, notes: "", seconds: 3600, on: at(hour: 0))
+        clock.advance(minutes: 22 * 60)
+        store.handle(.didWake)
+
+        #expect(store.summary.today == 0)
+        #expect(store.selectedDay == at(hour: 0, dayOffset: 1))
+    }
+
     @Test func sleepStopsTimerAtTheMomentOfSleep() throws {
         store.startTimer(projectId: project, taskId: nil, notes: "")
         clock.advance(minutes: 25)

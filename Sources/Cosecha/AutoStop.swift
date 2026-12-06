@@ -55,6 +55,8 @@ enum SystemEvent {
     case screenLocked
     case willPowerOff
     case willQuit
+    /// Midnight passed or the system clock changed: "today" may be a different day.
+    case dayChanged
 }
 
 enum AutoStopReason: Equatable {
@@ -97,6 +99,8 @@ final class SystemEventMonitor {
             (workspace, NSWorkspace.didWakeNotification, .didWake),
             (workspace, NSWorkspace.willPowerOffNotification, .willPowerOff),
             (distributed, Notification.Name("com.apple.screenIsLocked"), .screenLocked),
+            (NotificationCenter.default, .NSCalendarDayChanged, .dayChanged),
+            (NotificationCenter.default, .NSSystemClockDidChange, .dayChanged),
         ]
         for (center, name, event) in mapping {
             let token = center.addObserver(forName: name, object: nil, queue: .main) { _ in
