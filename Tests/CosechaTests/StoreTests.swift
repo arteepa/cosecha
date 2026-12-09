@@ -92,6 +92,15 @@ final class TestClock {
         #expect(store.dayTotal == 1800)
     }
 
+    @Test func openingThePopoverGoesBackToToday() throws {
+        store.shiftDay(by: -3)
+        #expect(!store.isSelectedDayToday)
+
+        store.popoverOpened()
+
+        #expect(store.isSelectedDayToday)
+    }
+
     @Test func resumingAPastEntryStartsANewOneToday() throws {
         store.shiftDay(by: -1)
         store.addEntry(projectId: projectA, taskId: nil, notes: "yesterday", seconds: 3600, on: store.selectedDay)

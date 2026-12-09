@@ -184,9 +184,11 @@ final class Store {
 
     func goToToday() { selectedDay = today }
 
-    /// Called when the popover opens: follow the calendar across midnight and refresh.
+    /// Called when the popover opens: always start on today, whatever day was being
+    /// browsed last time, follow the calendar across midnight and refresh.
     func popoverOpened() {
         followCalendar()
+        if selectedDay != today { selectedDay = today }
         reloadAll()
     }
 
