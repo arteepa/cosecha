@@ -26,10 +26,6 @@ struct PopoverView: View {
             WeekBar()
             Divider()
             content
-            if let notice = store.autoStopNotice {
-                Divider()
-                AutoStopBanner(notice: notice)
-            }
             if let error = store.lastError {
                 Divider()
                 HStack(alignment: .top) {
@@ -168,34 +164,6 @@ struct PopoverView: View {
         .buttonStyle(.borderless)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-    }
-}
-
-/// Explains an automatic stop so it never looks like the timer misbehaved.
-struct AutoStopBanner: View {
-    @Environment(Store.self) private var store
-    let notice: AutoStopNotice
-
-    var body: some View {
-        let entry = store.entries.first { $0.id == notice.entryId }
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "pause.circle.fill").foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Timer stopped at \(notice.stoppedAt.formatted(date: .omitted, time: .shortened)) because \(notice.reason.explanation).")
-                    .font(.caption)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 12) {
-                    if let entry, !entry.isRunning {
-                        Button("Resume") { store.resume(entry) }
-                    }
-                    Button("Dismiss") { store.autoStopNotice = nil }
-                }
-                .buttonStyle(.link)
-                .font(.caption)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(10)
     }
 }
 

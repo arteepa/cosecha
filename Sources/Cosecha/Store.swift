@@ -15,13 +15,26 @@ final class Store {
     private(set) var lastUsedProjectId: Int64?
     private(set) var favorites: [Favorite] = []
     var lastError: String?
-    /// Why the timer last stopped by itself; cleared when a timer starts or on dismiss.
-    var autoStopNotice: AutoStopNotice?
+    /// An event (sleep, lock, quit, daily time) waiting for you to come back and decide
+    /// what to do with the time since. The timer keeps running meanwhile.
+    private(set) var pendingInterruption: PendingInterruption? {
+        didSet { saveInterruptionState() }
+    }
+    /// The interruption whose window is open, if any.
+    private(set) var interruptionPrompt: IdleEvent?
+    /// Called when an interruption's window should open (wired by `AppController`).
+    @ObservationIgnored var onInterruptionPrompt: ((IdleEvent) -> Void)?
+    /// When the last keyboard or mouse input happened, if it was long enough ago to count
+    /// as idle. Lets a sleep or lock that follows idle time count from the last input.
+    @ObservationIgnored var idleSince: () -> Date? = { nil }
 
     var autoStopSettings: AutoStopSettings {
         didSet {
             if let defaults { autoStopSettings.save(to: defaults) }
-            applyScheduledStop()
+            // A daily time switched on or moved only applies from now on.
+            if autoStopSettings.atTimeEnabled != oldValue.atTimeEnabled || autoStopSettings.atMinuteOfDay != oldValue.atMinuteOfDay {
+                lastHandledScheduledStop = latestScheduledStop(atOrBefore: clock())
+            }
         }
     }
 
@@ -41,6 +54,11 @@ final class Store {
     @ObservationIgnored private var lastSeenToday: Date
     @ObservationIgnored private let defaults: UserDefaults?
     @ObservationIgnored private var lastHeartbeat: Date = .distantPast
+    @ObservationIgnored private var isScreenLocked = false
+    /// The daily time already asked about (or that didn't apply), so it's asked once.
+    @ObservationIgnored private var lastHandledScheduledStop: Date? {
+        didSet { saveInterruptionState() }
+    }
     private var weekStoredByDay: [String: Double] = [:]
     private var summaryStored = TimeSummary()
     /// Entries per project over the last 90 days, for "most used first" in the picker.
@@ -58,6 +76,10 @@ final class Store {
         self.calendar = calendar
         self.defaults = defaults
         self.autoStopSettings = defaults.map(AutoStopSettings.init(defaults:)) ?? AutoStopSettings()
+        if let data = defaults?.data(forKey: Self.pendingKey) {
+            self.pendingInterruption = try? JSONDecoder().decode(PendingInterruption.self, from: data)
+        }
+        self.lastHandledScheduledStop = defaults?.object(forKey: Self.scheduledHandledKey) as? Date
         let now = clock()
         self.now = now
         self.selectedDay = calendar.startOfDay(for: now)
@@ -225,7 +247,6 @@ final class Store {
                      .double(now), .double(now), .double(now), .double(now), .double(now)]
                 )
             }
-            autoStopNotice = nil
             if selectedDay != today { selectedDay = today }
         }
     }
@@ -266,7 +287,6 @@ final class Store {
                     [.double(now), .double(now), .double(now), .double(now), .int(entry.id)]
                 )
             }
-            autoStopNotice = nil
         }
     }
 
@@ -398,32 +418,41 @@ final class Store {
         )
     }
 
-    // MARK: - Auto-stop
+    // MARK: - Time away
 
     func handle(_ event: SystemEvent) {
         let settings = autoStopSettings
         switch event {
         case .launched:
-            applyScheduledStop()
-            if settings.onQuit { stopTimerLeftByUnexpectedQuit() }
+            if pendingInterruption == nil, settings.onQuit { noteUnexpectedQuit() }
+            noteScheduledStop()
+            presentInterruptionIfBack()
         case .didWake:
-            applyScheduledStop()
             followCalendarIfDayChanged()
+            noteScheduledStop()
+            presentInterruptionIfBack()
+        case .screenUnlocked:
+            isScreenLocked = false
+            noteScheduledStop()
+            presentInterruptionIfBack()
         case .dayChanged:
             followCalendarIfDayChanged()
         case .willSleep:
-            if settings.onSleep { autoStop(at: clock(), reason: .sleep) }
+            if settings.onSleep { noteInterruption(.sleep, at: idleSince() ?? clock()) }
         case .screenLocked:
-            if settings.onScreenLock { autoStop(at: clock(), reason: .screenLock) }
+            isScreenLocked = true
+            if settings.onScreenLock { noteInterruption(.screenLock, at: idleSince() ?? clock()) }
         case .willPowerOff:
-            if settings.onQuit { autoStop(at: clock(), reason: .shutdown) }
+            if settings.onQuit { noteInterruption(.shutdown, at: clock()) }
+            defaults?.synchronize()
         case .willQuit:
-            if settings.onQuit { autoStop(at: clock(), reason: .quit) }
+            if settings.onQuit { noteInterruption(.quit, at: clock()) }
+            defaults?.synchronize()
         }
     }
 
     /// Runs every second while a timer is running: refreshes `now`, persists the
-    /// heartbeat every 30 s and enforces the daily stop time.
+    /// heartbeat every 30 s and asks once the daily time passes.
     func heartbeat() {
         now = clock()
         guard running != nil else { return }
@@ -432,10 +461,11 @@ final class Store {
             _ = try? db.run("UPDATE time_entries SET timer_alive_at = ? WHERE timer_started_at IS NOT NULL",
                         [.double(now.timeIntervalSince1970)])
         }
-        applyScheduledStop()
+        noteScheduledStop()
+        if pendingInterruption?.reason == .scheduled { presentInterruptionIfBack() }
     }
 
-    /// The most recent daily stop time at or before `date`, if that option is on.
+    /// The most recent daily time at or before `date`, if that option is on.
     func latestScheduledStop(atOrBefore date: Date) -> Date? {
         let settings = autoStopSettings
         guard settings.atTimeEnabled,
@@ -445,31 +475,86 @@ final class Store {
         return cutoff
     }
 
-    private func applyScheduledStop() {
-        guard let start = running?.timerStartedAt, let cutoff = latestScheduledStop(atOrBefore: clock()),
-              start < cutoff else { return }
-        autoStop(at: cutoff, reason: .scheduled)
+    /// What to do with the time since an interruption. For anything but idle time, the
+    /// time removed runs up to now (the click), not to when the window opened.
+    /// Returns false if the timer was stopped or restarted in the meantime.
+    @discardableResult
+    func resolveInterruption(_ event: IdleEvent, _ choice: InterruptionChoice) -> Bool {
+        let end = event.reason == .idle ? event.idleEnd : max(clock(), event.idleEnd)
+        let span = IdleEvent(entryId: event.entryId, idleStart: event.idleStart, idleEnd: end, reason: event.reason)
+        var applied = true
+        switch choice {
+        case .keep: break
+        case .remove: applied = removeIdleTime(span, stop: false)
+        case .stop: applied = removeIdleTime(span, stop: true)
+        }
+        if interruptionPrompt == event {
+            interruptionPrompt = nil
+            pendingInterruption = nil
+            lastHandledScheduledStop = latestScheduledStop(atOrBefore: clock())
+        }
+        return applied
     }
 
-    /// With "stop when Cosecha quits" on, a timer still running at launch means the app
-    /// died without quitting (crash, force quit, power loss): stop it at its last heartbeat.
+    /// Records an interruption of the running timer, keeping the earliest one when
+    /// several happen while you're away (e.g. the screen locks, then the Mac sleeps).
+    private func noteInterruption(_ reason: InterruptionReason, at date: Date) {
+        guard interruptionPrompt == nil, let running, let start = running.timerStartedAt else { return }
+        let since = max(date, start)
+        if let pending = pendingInterruption, pending.entryId == running.id, pending.since <= since { return }
+        pendingInterruption = PendingInterruption(entryId: running.id, reason: reason, since: since)
+    }
+
+    /// Once you're back (awake, unlocked, launched), opens the window for the pending
+    /// interruption. Short ones (a quick lock, a relaunch) and ones whose timer has since
+    /// stopped or changed are dropped without asking.
+    private func presentInterruptionIfBack() {
+        guard interruptionPrompt == nil, !isScreenLocked, let pending = pendingInterruption else { return }
+        let now = clock()
+        guard let running, running.id == pending.entryId, let start = running.timerStartedAt, start <= pending.since,
+              pending.reason == .scheduled || now.timeIntervalSince(pending.since) >= Self.minimumInterruption else {
+            pendingInterruption = nil
+            return
+        }
+        let event = IdleEvent(entryId: pending.entryId, idleStart: pending.since, idleEnd: max(now, pending.since),
+                              reason: pending.reason)
+        interruptionPrompt = event
+        onInterruptionPrompt?(event)
+    }
+
+    private func noteScheduledStop() {
+        guard let start = running?.timerStartedAt, let cutoff = latestScheduledStop(atOrBefore: clock()), start < cutoff,
+              lastHandledScheduledStop.map({ $0 < cutoff }) ?? true else { return }
+        noteInterruption(.scheduled, at: cutoff)
+    }
+
+    /// With "ask when Cosecha quits" on, a timer still running at launch with no quit on
+    /// record means the app died (crash, force quit, power loss): ask from its last heartbeat.
     /// A fresh heartbeat (quick relaunch) or a timer from before heartbeats existed is left alone.
-    private func stopTimerLeftByUnexpectedQuit() {
+    private func noteUnexpectedQuit() {
         guard let running, let start = running.timerStartedAt,
               let alive = try? db.query("SELECT timer_alive_at FROM time_entries WHERE id = ?", [.int(running.id)], {
                   $0.optionalDouble(0)
               }).first.flatMap({ $0 }) else { return }
         let aliveAt = max(Date(timeIntervalSince1970: alive), start)
         guard clock().timeIntervalSince(aliveAt) > Self.staleHeartbeat else { return }
-        autoStop(at: aliveAt, reason: .unexpectedQuit)
+        noteInterruption(.unexpectedQuit, at: aliveAt)
     }
 
-    private func autoStop(at date: Date, reason: AutoStopReason) {
-        guard let running else { return }
-        perform { try stopRunningTimers(at: date.timeIntervalSince1970) }
-        autoStopNotice = AutoStopNotice(entryId: running.id, reason: reason, stoppedAt: date)
+    private func saveInterruptionState() {
+        guard let defaults else { return }
+        if let pendingInterruption, let data = try? JSONEncoder().encode(pendingInterruption) {
+            defaults.set(data, forKey: Self.pendingKey)
+        } else {
+            defaults.removeObject(forKey: Self.pendingKey)
+        }
+        defaults.set(lastHandledScheduledStop, forKey: Self.scheduledHandledKey)
     }
 
+    private static let pendingKey = "interruption.pending"
+    private static let scheduledHandledKey = "interruption.lastScheduledHandled"
+    /// Away for less than this (a quick lock, a relaunch) isn't worth asking about.
+    static let minimumInterruption: TimeInterval = 60
     private static let heartbeatInterval: TimeInterval = 30
     /// Comfortably above the heartbeat interval so App Nap timer coalescing can't trip it.
     private static let staleHeartbeat: TimeInterval = 120

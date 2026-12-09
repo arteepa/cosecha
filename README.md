@@ -35,17 +35,21 @@ menu bar after a restart. Turn it off in Manage… → **General** → *Open Cos
 (it also appears in System Settings → General → Login Items). It uses `SMAppService.mainApp`,
 which points at the app's current location, so run it from `/Applications`, not `build/`.
 
-## Auto-stop
+## Time away
 
-Like Clockify's Mac app, the timer can stop by itself (Manage… → **General**). Time is cut at the
-moment of the event, and the popover says why the timer stopped, with a Resume link.
+Like Harvest, the timer never stops by itself (Manage… → **General** → "Ask about time away").
+When one of these happens while a timer runs, the timer keeps going and, once you're back
+(awake, unlocked, relaunched), a floating window asks whether to keep the time since then,
+remove it and keep timing (up to the click), or remove it and stop the timer at that moment.
+Several events while away count from the earliest; under a minute away isn't asked about.
+The pending event is kept in UserDefaults (`interruption.pending`) so a quit doesn't lose it.
 
-| Setting | Default | Notes |
-|---|---|---|
-| Mac goes to sleep / lid closes | on | `NSWorkspace.willSleepNotification` |
-| Screen locks | off | `com.apple.screenIsLocked` |
-| Cosecha quits / Mac shuts down or logs out | on | also stops a timer left by a crash at its last heartbeat (`timer_alive_at`, refreshed every 30 s) |
-| Every day at a set time | off | also applied on wake/launch for a stop time missed while asleep or closed |
+| Setting | Default | Asks when | Notes |
+|---|---|---|---|
+| Mac goes to sleep / lid closes | on | on wake (or unlock) | from the last input if you were idle before |
+| Screen locks | off | on unlock | same |
+| Cosecha quits / Mac shuts down or logs out | on | next launch | a crash counts from the last heartbeat (`timer_alive_at`, every 30 s) |
+| Every day at a set time | off | right away | once per day; also on wake/launch if missed |
 
 ## Build and run
 

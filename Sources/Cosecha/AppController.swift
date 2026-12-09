@@ -8,7 +8,8 @@ final class PopoverRequests {
     var pendingMode: PopoverView.Mode?
 }
 
-/// App-wide wiring that isn't view state: global shortcuts and idle detection.
+/// App-wide wiring that isn't view state: global shortcuts, idle detection and the
+/// "while you were away" window.
 @MainActor
 final class AppController {
     static let shared = AppController()
@@ -21,14 +22,22 @@ final class AppController {
 
     func start() {
         applyShortcuts()
+        // An interruption waiting for you (sleep, lock, quit…) owns the time away, so idle
+        // detection holds off until it's settled instead of asking about the same stretch.
         let monitor = IdleMonitor(store: store, settings: settings, isBusy: { [weak self] in
-            self?.idlePrompt.isVisible ?? false
+            guard let self else { return false }
+            return idlePrompt.isVisible || store.pendingInterruption != nil
         }, onIdle: { [weak self] event in
             guard let self else { return }
             idlePrompt.show(event, store: store)
         })
         monitor.start()
         idleMonitor = monitor
+        store.idleSince = { [weak self] in self?.idleMonitor?.idleSince }
+        store.onInterruptionPrompt = { [weak self] event in
+            guard let self else { return }
+            idlePrompt.show(event, store: store)
+        }
     }
 
     func setShortcut(_ shortcut: Shortcut?, for action: ShortcutAction) {

@@ -2,11 +2,14 @@ import AppKit
 import CoreGraphics
 import SwiftUI
 
-/// A stretch of idle time while a timer ran, reported once the user is back.
+/// A stretch of time away while a timer ran, reported once the user is back. For `.idle`
+/// it ends at the first input after idling; for other reasons the end is only provisional
+/// (the moment the window opened) and the time is cut up to your choice in it.
 struct IdleEvent: Equatable, Identifiable {
     let entryId: Int64
     let idleStart: Date
     let idleEnd: Date
+    var reason: InterruptionReason = .idle
 
     var id: Date { idleStart }
     var duration: TimeInterval { idleEnd.timeIntervalSince(idleStart) }
@@ -94,7 +97,15 @@ final class IdleMonitor {
         self.timer = timer
     }
 
-    /// Sleep that auto-stop doesn't handle counts as idle time from the moment it starts.
+    /// When the last input happened, if it's been at least the idle threshold.
+    var idleSince: Date? {
+        guard settings.idleDetectionEnabled else { return nil }
+        let idle = Self.systemIdleSeconds()
+        guard idle >= TimeInterval(settings.idleThresholdMinutes * 60) else { return nil }
+        return Date().addingTimeInterval(-idle)
+    }
+
+    /// Sleep that Cosecha isn't set to ask about counts as idle time from the moment it starts.
     private func noteSleep() {
         guard settings.idleDetectionEnabled else { return }
         tracker.noteSleep(at: Date(), running: store.running)
@@ -105,7 +116,10 @@ final class IdleMonitor {
             tracker.reset()
             return
         }
-        guard !isBusy() else { return }
+        guard !isBusy() else {
+            tracker.reset()
+            return
+        }
         tracker.threshold = TimeInterval(settings.idleThresholdMinutes * 60)
         if let event = tracker.update(idleSeconds: Self.systemIdleSeconds(), now: Date(), running: store.running) {
             onIdle(event)
@@ -119,10 +133,12 @@ final class IdleMonitor {
     }
 }
 
-/// Shows the "you were idle" choices in a small floating window, even when the popover is closed.
+/// Shows the "while you were away" choices in a small floating window, even when the
+/// popover is closed. Closing it without choosing keeps the time.
 @MainActor
-final class IdlePromptPresenter {
+final class IdlePromptPresenter: NSObject, NSWindowDelegate {
     private var panel: NSPanel?
+    private var shown: (event: IdleEvent, store: Store)?
 
     var isVisible: Bool { panel?.isVisible == true }
 
@@ -138,15 +154,26 @@ final class IdlePromptPresenter {
         panel.level = .floating
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.delegate = self
         panel.center()
         self.panel = panel
+        shown = (event, store)
         NSApp.bringToFront()
         panel.makeKeyAndOrderFront(nil)
     }
 
+    /// Closes after a choice was made (the choice already settled the interruption).
     func close() {
+        shown = nil
         panel?.close()
         panel = nil
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let shown else { return }
+        self.shown = nil
+        panel = nil
+        shown.store.resolveInterruption(shown.event, .keep)
     }
 }
 
@@ -161,14 +188,17 @@ struct IdlePromptView: View {
     @State private var notes = ""
     @State private var pickerSearching = false
 
+    private var isIdle: Bool { event.reason == .idle }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "moon.zzz.fill")
+                Image(systemName: symbol)
                     .font(.system(size: 28))
                     .foregroundStyle(.orange)
+                    .frame(width: 34)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("You were idle for \(DurationText.spoken(event.duration)) while tracking time")
+                    Text(title)
                         .font(.headline)
                     Text(detail)
                         .foregroundStyle(.secondary)
@@ -177,22 +207,23 @@ struct IdlePromptView: View {
             }
             if addingEntry {
                 newEntryForm
-            } else {
+            } else if isIdle {
                 VStack(spacing: 6) {
-                    choice("Continue timing and keep idle time", prominent: false) { onDone() }
-                    choice("Continue timing and remove idle time", prominent: true) {
-                        store.removeIdleTime(event, stop: false)
-                        onDone()
-                    }
-                    choice("Stop timer and remove idle time", prominent: false) {
-                        store.removeIdleTime(event, stop: true)
-                        onDone()
-                    }
+                    choice("Continue timing and keep idle time", prominent: false) { resolve(.keep) }
+                    choice("Continue timing and remove idle time", prominent: true) { resolve(.remove) }
+                    choice("Stop timer and remove idle time", prominent: false) { resolve(.stop) }
                     choice("Add idle time as a new entry…", prominent: false) {
                         projectId = store.lastUsedProjectId.flatMap { store.project($0)?.archived == false ? $0 : nil }
                             ?? store.activeProjects.first?.id
                         addingEntry = true
                     }
+                }
+            } else {
+                VStack(spacing: 6) {
+                    choice("Keep the time and continue timing", prominent: false) { resolve(.keep) }
+                    choice("Remove the time and continue timing", prominent: true) { resolve(.remove) }
+                        .keyboardShortcut(.defaultAction)
+                    choice("Remove the time and stop the timer at \(since)", prominent: false) { resolve(.stop) }
                 }
             }
         }
@@ -200,13 +231,55 @@ struct IdlePromptView: View {
         .frame(width: 420)
     }
 
-    private var detail: String {
-        let range = "\(event.idleStart.formatted(date: .omitted, time: .shortened)) – \(event.idleEnd.formatted(date: .omitted, time: .shortened))"
-        guard let entry = store.entry(id: event.entryId), let project = store.project(entry.projectId) else {
-            return "From \(range)."
+    private func resolve(_ choice: InterruptionChoice) {
+        store.resolveInterruption(event, choice)
+        onDone()
+    }
+
+    private var symbol: String {
+        switch event.reason {
+        case .idle: "moon.zzz.fill"
+        case .sleep: "powersleep"
+        case .screenLock: "lock.fill"
+        case .shutdown, .quit: "power"
+        case .unexpectedQuit: "exclamationmark.triangle.fill"
+        case .scheduled: "clock.badge.exclamationmark"
         }
+    }
+
+    private var title: String {
+        switch event.reason {
+        case .idle: "You were idle for \(DurationText.spoken(event.duration)) while tracking time"
+        case .sleep: "The Mac went to sleep while tracking time"
+        case .screenLock: "The screen locked while tracking time"
+        case .shutdown: "The Mac shut down while tracking time"
+        case .quit: "Cosecha quit while tracking time"
+        case .unexpectedQuit: "Cosecha closed unexpectedly while tracking time"
+        case .scheduled: "It's past your daily stop time"
+        }
+    }
+
+    /// The start time, with the day when it wasn't today.
+    private var since: String {
+        let time = event.idleStart.formatted(date: .omitted, time: .shortened)
+        if store.calendar.isDate(event.idleStart, inSameDayAs: store.now) { return time }
+        if store.calendar.isDateInYesterday(event.idleStart) { return "yesterday \(time)" }
+        return event.idleStart.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)) + " \(time)"
+    }
+
+    private var onWhat: String {
+        guard let entry = store.entry(id: event.entryId), let project = store.project(entry.projectId) else { return "" }
         let task = store.task(entry.taskId).map { " · \($0.name)" } ?? ""
-        return "From \(range), on \(project.name)\(task)."
+        return ", on \(project.name)\(task)"
+    }
+
+    private var detail: String {
+        if isIdle {
+            let range = "\(event.idleStart.formatted(date: .omitted, time: .shortened)) – \(event.idleEnd.formatted(date: .omitted, time: .shortened))"
+            return "From \(range)\(onWhat)."
+        }
+        let elapsed = max(store.now, event.idleEnd).timeIntervalSince(event.idleStart)
+        return "The timer kept running since \(since) (\(DurationText.spoken(elapsed)))\(onWhat)."
     }
 
     private func choice(_ title: String, prominent: Bool, action: @escaping () -> Void) -> some View {

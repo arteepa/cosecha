@@ -376,7 +376,7 @@ struct TimerTab: View {
             } header: {
                 Text("Idle time")
             } footer: {
-                Text("When you come back you can keep the idle time, remove it, stop the timer when you went idle, or move it to a new entry. Sleep is idle time too when the timer doesn't stop on sleep.")
+                Text("When you come back you can keep the idle time, remove it, stop the timer when you went idle, or move it to a new entry. Sleep is idle time too when Cosecha doesn't ask about sleep below.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -385,20 +385,20 @@ struct TimerTab: View {
                 Toggle("When the screen locks", isOn: $store.autoStopSettings.onScreenLock)
                 VStack(alignment: .leading, spacing: 2) {
                     Toggle("When Cosecha quits or the Mac shuts down", isOn: $store.autoStopSettings.onQuit)
-                    Text("If Cosecha closes unexpectedly, the timer stops at the last moment it was running.")
+                    Text("If Cosecha closes unexpectedly, it asks from the last moment it was running.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 HStack {
                     Toggle("Every day at", isOn: $store.autoStopSettings.atTimeEnabled)
-                    DatePicker("Stop time", selection: stopTime, displayedComponents: .hourAndMinute)
+                    DatePicker("Daily time", selection: stopTime, displayedComponents: .hourAndMinute)
                         .labelsHidden()
                         .disabled(!store.autoStopSettings.atTimeEnabled)
                 }
             } header: {
-                Text("Stop the timer automatically")
+                Text("Ask about time away")
             } footer: {
-                Text("Time is cut at the moment it happens, so time asleep or locked is never counted.")
+                Text("The timer keeps running. When you're back, a window asks whether to keep the time since then, remove it and keep timing, or remove it and stop the timer at that moment. Time away counts from your last keyboard or mouse input when you were idle before it.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

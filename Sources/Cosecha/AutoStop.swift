@@ -1,9 +1,9 @@
 import AppKit
 import Foundation
 
-/// When the running timer stops by itself. Modeled on Clockify's Mac auto-stop
-/// (screen lock, sleep, power off) plus its browser extension's "stop at a set time".
-/// Time is always cut at the moment of the event, so sleep or lock time is never counted.
+/// When Cosecha asks whether time away from the Mac should count. Like Harvest, the timer
+/// keeps running through these events; once you're back a window offers to keep the time,
+/// remove it and keep timing, or stop the timer at the moment it happened.
 struct AutoStopSettings: Equatable {
     var onSleep = true
     var onScreenLock = false
@@ -53,40 +53,45 @@ enum SystemEvent {
     case willSleep
     case didWake
     case screenLocked
+    case screenUnlocked
     case willPowerOff
     case willQuit
     /// Midnight passed or the system clock changed: "today" may be a different day.
     case dayChanged
 }
 
-enum AutoStopReason: Equatable {
+/// Why Cosecha asks about a stretch of time while a timer ran.
+enum InterruptionReason: String, Codable, Equatable {
+    /// No keyboard or mouse input for the idle threshold.
+    case idle
     case sleep
     case screenLock
     case shutdown
     case quit
     case unexpectedQuit
+    /// The daily "ask me at" time passed.
     case scheduled
-
-    var explanation: String {
-        switch self {
-        case .sleep: "the Mac went to sleep"
-        case .screenLock: "the screen locked"
-        case .shutdown: "the Mac shut down or logged out"
-        case .quit: "Cosecha quit"
-        case .unexpectedQuit: "Cosecha closed unexpectedly"
-        case .scheduled: "of the daily stop time"
-        }
-    }
 }
 
-/// Shown in the popover so an automatic stop never looks like a bug.
-struct AutoStopNotice: Equatable {
+/// An event that happened while a timer ran, waiting for you to come back and decide.
+/// Persisted so a quit or shutdown doesn't lose it.
+struct PendingInterruption: Codable, Equatable {
     let entryId: Int64
-    let reason: AutoStopReason
-    let stoppedAt: Date
+    let reason: InterruptionReason
+    let since: Date
 }
 
-/// Forwards sleep, lock and power-off notifications to the store. Lives as long as the app.
+/// What to do with the time since an interruption.
+enum InterruptionChoice {
+    /// Keep the time and keep timing.
+    case keep
+    /// Remove the time and keep timing.
+    case remove
+    /// Remove the time and stop the timer when it started.
+    case stop
+}
+
+/// Forwards sleep, lock, unlock and power-off notifications to the store. Lives as long as the app.
 @MainActor
 final class SystemEventMonitor {
     private var tokens: [(NotificationCenter, NSObjectProtocol)] = []
@@ -99,6 +104,7 @@ final class SystemEventMonitor {
             (workspace, NSWorkspace.didWakeNotification, .didWake),
             (workspace, NSWorkspace.willPowerOffNotification, .willPowerOff),
             (distributed, Notification.Name("com.apple.screenIsLocked"), .screenLocked),
+            (distributed, Notification.Name("com.apple.screenIsUnlocked"), .screenUnlocked),
             (NotificationCenter.default, .NSCalendarDayChanged, .dayChanged),
             (NotificationCenter.default, .NSSystemClockDidChange, .dayChanged),
         ]

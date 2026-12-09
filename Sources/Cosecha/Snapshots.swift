@@ -45,10 +45,12 @@ enum Snapshots {
             let event = IdleEvent(entryId: running.id, idleStart: end.addingTimeInterval(-25 * 60), idleEnd: end)
             write(env(IdlePromptView(event: event) {}), to: directory.appendingPathComponent("idle-prompt.png"))
         }
-        if let entry = store.entries.first(where: { !$0.isRunning }), store.autoStopNotice == nil {
-            store.autoStopNotice = AutoStopNotice(entryId: entry.id, reason: .sleep, stoppedAt: Date())
-            write(env(PopoverView()), to: directory.appendingPathComponent("popover-autostop.png"))
-            store.autoStopNotice = nil
+        if let running = store.running {
+            let end = Date()
+            for (name, reason, minutes) in [("sleep", InterruptionReason.sleep, 72.0), ("scheduled", .scheduled, 3)] {
+                let event = IdleEvent(entryId: running.id, idleStart: end.addingTimeInterval(-minutes * 60), idleEnd: end, reason: reason)
+                write(env(IdlePromptView(event: event) {}), to: directory.appendingPathComponent("interruption-\(name).png"))
+            }
         }
         for (name, appearance) in [("menubar-light", NSAppearance.Name.aqua), ("menubar-dark", .darkAqua)] {
             let label = AnyView(MenuBarLabel(store: store).padding(.horizontal, 8).frame(height: 24))
@@ -83,10 +85,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             let store = AppState.store
+            // Before `.launched`, so a quit or crash found at launch can open its window.
+            AppController.shared.start()
             systemEvents = SystemEventMonitor { store.handle($0) }
             store.handle(.launched)
             LaunchAtLogin.shared.applyDefaultOnFirstLaunch()
-            AppController.shared.start()
             AppState.backups.start()
         }
     }
