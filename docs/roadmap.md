@@ -7,7 +7,7 @@ Local Mac app only; the web app is out of scope for now. Feature evidence from H
 
 - Menu bar timer; multiple projects with optional task and notes
 - One running timer; start, stop, resume; restarting a past entry starts a new one today
-- Manual time (`1:30`, `1.5`, `90m`), edit, delete; day navigation; day and week totals
+- Manual time (`33` = minutes, `1:30`, `2h`), edit, delete; day navigation; day and week totals
 - Manage window: projects (color, client, archive), tasks, clients
 - Local SQLite database; timers survive restarts
 

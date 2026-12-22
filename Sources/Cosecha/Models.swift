@@ -87,8 +87,9 @@ enum DayKey {
     }
 }
 
-/// Parses durations the way Harvest does ("1:30", "1.5" hours, "90m", "2h", plus "1:30:15"),
-/// and formats every duration Cosecha shows as H:MM:SS.
+/// Parses typed durations: a plain number is minutes ("33"); hours need a colon ("1:30", "1:30:15")
+/// or an explicit unit ("2h"). This differs from Harvest, where a plain number is hours. Also
+/// formats every duration Cosecha shows as H:MM:SS.
 enum DurationText {
     static func parse(_ input: String) -> Double? {
         let text = input.trimmingCharacters(in: .whitespaces).lowercased().replacingOccurrences(of: ",", with: ".")
@@ -106,12 +107,11 @@ enum DurationText {
             }
             return Double(hours * 3600 + minutes * 60 + seconds)
         }
-        if text.hasSuffix("m"), let minutes = Double(text.dropLast().trimmingCharacters(in: .whitespaces)), minutes >= 0 {
-            return (minutes * 60).rounded()
-        }
-        let hoursText = text.hasSuffix("h") ? text.dropLast().trimmingCharacters(in: .whitespaces) : text
-        guard let hours = Double(hoursText), hours >= 0, hours.isFinite else { return nil }
-        return (hours * 3600).rounded()
+        let isHours = text.hasSuffix("h")
+        let hasUnit = isHours || text.hasSuffix("m")
+        let number = hasUnit ? text.dropLast().trimmingCharacters(in: .whitespaces) : text
+        guard let value = Double(number), value >= 0, value.isFinite else { return nil }
+        return (value * (isHours ? 3600 : 60)).rounded()
     }
 
     /// "0:05:09", "12:00:00". Seconds are always shown so running totals visibly tick.

@@ -11,7 +11,7 @@ everything lives in a SQLite file on your Mac.
 - Track time against multiple projects, each with an optional **task** and optional **notes**
 - One timer runs at a time (like Harvest): starting another stops the current one
 - Start/stop/resume from the list; restarting an entry from a past day starts a new one today
-- Add time manually (`1:30`, `1.5`, `90m`, `2h`) on any day; edit or delete entries
+- Add time manually (`33` is minutes, `1:30` is hours and minutes; `90m` and `2h` also work) on any day; edit or delete entries
 - Day navigation (⌘← / ⌘→, ⌘T for today), day and week totals
 - **Manage…** window (⌘,) with a sidebar: projects (color, client, archive), tasks, clients, favorites and billing, then General, Shortcuts and Data & Backups settings (⌘1–⌘8 jump between pages)
 - Timers survive relaunching when auto-stop on quit is off (start time is stored, not counted in memory)

@@ -9,12 +9,15 @@ final class TestClock {
 }
 
 @Suite struct DurationTextTests {
-    @Test func parsesHarvestStyleInput() {
+    @Test func parsesTypedInput() {
         #expect(DurationText.parse("1:30") == 5400)
         #expect(DurationText.parse(":45") == 2700)
         #expect(DurationText.parse("2:") == 7200)
-        #expect(DurationText.parse("1.5") == 5400)
-        #expect(DurationText.parse("1,25") == 4500)
+        #expect(DurationText.parse("33") == 1980)
+        #expect(DurationText.parse("90") == 5400)
+        #expect(DurationText.parse("1.5") == 90)
+        #expect(DurationText.parse("1.5h") == 5400)
+        #expect(DurationText.parse("1,25h") == 4500)
         #expect(DurationText.parse("90m") == 5400)
         #expect(DurationText.parse("2h") == 7200)
         #expect(DurationText.parse("") == nil)

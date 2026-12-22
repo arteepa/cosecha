@@ -136,7 +136,7 @@ struct EntryForm: View {
     private var timeHint: String {
         if entry?.isRunning == true { return "Timer running" }
         if entry == nil && store.isSelectedDayToday { return "Leave empty to start a timer" }
-        return "e.g. 1:30, 1:30:15 or 1.5"
+        return "e.g. 33 (minutes) or 1:30"
     }
 
     /// Typing a start and end time fills in the duration.
@@ -180,7 +180,7 @@ struct EntryForm: View {
             var seconds: Double?
             if text != initialDuration {
                 guard let parsed = text.isEmpty ? 0 : DurationText.parse(text) else {
-                    error = "Enter time like 1:30, 1.5 or 90m."
+                    error = "Enter minutes like 33, or hours like 1:30."
                     return
                 }
                 seconds = parsed
@@ -200,7 +200,7 @@ struct EntryForm: View {
             store.startTimer(projectId: projectId, taskId: taskId, notes: notes)
         } else {
             guard let seconds = DurationText.parse(text) else {
-                error = text.isEmpty ? "Enter the time spent (or a start and end time), like 1:30." : "Enter time like 1:30, 1.5 or 90m."
+                error = text.isEmpty ? "Enter the time spent (or a start and end time), like 1:30." : "Enter minutes like 33, or hours like 1:30."
                 return
             }
             if let start = times.start, times.end == nil { times.end = start.addingTimeInterval(seconds) }
