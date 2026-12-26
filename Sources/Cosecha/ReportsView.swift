@@ -17,7 +17,7 @@ struct ReportsView: View {
     @State private var grouping: ReportGrouping = .projects
     @State private var exportStatus: String?
 
-    init(period: ReportPeriod = .thisWeek) {
+    init(period: ReportPeriod = .thisMonth) {
         _period = State(initialValue: period)
         let today = Calendar.current.startOfDay(for: Date())
         _customStart = State(initialValue: Calendar.current.date(byAdding: .day, value: -6, to: today) ?? today)

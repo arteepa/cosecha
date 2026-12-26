@@ -32,7 +32,7 @@ enum Snapshots {
             write(env(ManageView().frame(width: 820, height: 560)), to: directory.appendingPathComponent("manage-\(section.rawValue).png"))
         }
         AppState.manage.section = previousSection
-        write(env(ReportsView(period: .thisWeek).frame(width: 1000, height: 640)), to: directory.appendingPathComponent("reports.png"))
+        write(env(ReportsView().frame(width: 1000, height: 640)), to: directory.appendingPathComponent("reports.png"))
         write(env(ProjectPicker(selection: .constant(store.entries.first?.projectId), startSearching: true).padding().frame(width: 320)),
               to: directory.appendingPathComponent("project-picker.png"))
         let summaryKey = "showTimeSummary"
